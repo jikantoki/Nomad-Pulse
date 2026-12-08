@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.location.Location;
 import android.net.Uri;
 import android.os.PowerManager;
 import android.provider.Settings;
@@ -29,6 +30,40 @@ import com.getcapacitor.annotation.CapacitorPlugin;
  */
 @CapacitorPlugin(name = "NomadPulseNative")
 public class NomadPulseNativePlugin extends Plugin {
+
+    @Override
+    public void load() {
+        super.load();
+        // ネイティブの位置情報サービスが取得した位置を、画面（Vue）に "location" イベントで渡す
+        LocationForegroundService.setLocationUpdateListener(location -> notifyListeners("location", toJs(location)));
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        LocationForegroundService.setLocationUpdateListener(null);
+        super.handleOnDestroy();
+    }
+
+    /** 最後に取得した位置を返す { location?: {...} } */
+    @PluginMethod
+    public void getLastLocation(PluginCall call) {
+        JSObject ret = new JSObject();
+        Location location = LocationForegroundService.getLastLocation();
+        if (location != null) {
+            ret.put("location", toJs(location));
+        }
+        call.resolve(ret);
+    }
+
+    private static JSObject toJs(Location location) {
+        JSObject obj = new JSObject();
+        obj.put("latitude", location.getLatitude());
+        obj.put("longitude", location.getLongitude());
+        obj.put("accuracy", location.getAccuracy());
+        obj.put("time", location.getTime());
+        obj.put("provider", location.getProvider());
+        return obj;
+    }
 
     /**
      * ログイン情報と位置情報共有の設定を保存し、必要ならサービスを起動する

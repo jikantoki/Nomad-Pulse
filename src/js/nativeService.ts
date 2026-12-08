@@ -5,9 +5,19 @@
  * ネイティブのサービスが直接サーバーへ位置情報を送信する。
  * そのために必要なログイン情報と位置情報共有の設定を、ネイティブ側へ同期しておく。
  */
-import { Capacitor, registerPlugin } from '@capacitor/core'
+import { Capacitor, type PluginListenerHandle, registerPlugin } from '@capacitor/core'
 import { useMyProfileStore } from '@/stores/myProfile'
 import { useSettingsStore } from '@/stores/settings'
+
+/** ネイティブの位置情報サービスが取得した位置 */
+export interface NativeLocation {
+  latitude: number
+  longitude: number
+  accuracy: number
+  /** 取得時刻（ms） */
+  time: number
+  provider: string
+}
 
 interface NomadPulseNativePlugin {
   syncConfig: (options: {
@@ -33,6 +43,8 @@ interface NomadPulseNativePlugin {
   isIgnoringBatteryOptimizations: () => Promise<{ ignoring: boolean }>
   openBatteryOptimizationSettings: () => Promise<{ ignoring: boolean, opened: boolean }>
   setSystemBarsStyle: (options: { backgroundColor: string, dark: boolean }) => Promise<void>
+  getLastLocation: () => Promise<{ location?: NativeLocation }>
+  addListener: (eventName: 'location', listener: (location: NativeLocation) => void) => Promise<PluginListenerHandle>
 }
 
 const NomadPulseNative = registerPlugin<NomadPulseNativePlugin>('NomadPulseNative')
@@ -142,6 +154,30 @@ export async function setSystemBarsStyle (backgroundColor: string, dark: boolean
     await NomadPulseNative.setSystemBarsStyle({ backgroundColor, dark })
   } catch (error) {
     console.error('setSystemBarsStyle failed', error)
+  }
+}
+
+/**
+ * ネイティブの位置情報サービスから位置を受け取る（Android専用）
+ * すぐに最後の位置を1回通知し、以降は新しい位置を取得するたびに通知する
+ * @returns 受信をやめる関数
+ */
+export async function watchNativeLocation (callback: (location: NativeLocation) => void): Promise<() => void> {
+  if (!isAndroid()) {
+    return () => {}
+  }
+  let handle: PluginListenerHandle | null = null
+  try {
+    handle = await NomadPulseNative.addListener('location', callback)
+    const last = await NomadPulseNative.getLastLocation()
+    if (last.location) {
+      callback(last.location)
+    }
+  } catch (error) {
+    console.error('watchNativeLocation failed', error)
+  }
+  return () => {
+    handle?.remove()
   }
 }
 

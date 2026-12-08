@@ -284,11 +284,33 @@ function addPointToMove (entries: TimelineEntry[], move: TimelineMove, lat: numb
   return true
 }
 
+/** 指定した期間（start以上・end未満、ms）にかかっているエントリーを返す */
+export function entriesInRange (entries: TimelineEntry[], start: number, end: number): TimelineEntry[] {
+  return entries.filter(e => e.start < end && e.end >= start)
+}
+
 /** 指定した日（0時～24時）にかかっているエントリーを返す */
 export function entriesOfDay (entries: TimelineEntry[], day: Date): TimelineEntry[] {
   const start = new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime()
-  const end = start + 24 * 60 * 60_000
-  return entries.filter(e => e.start < end && e.end >= start)
+  return entriesInRange(entries, start, addDays(new Date(start), 1).getTime())
+}
+
+/** 日付を足し引きする（0時のまま。夏時間などがあっても日付単位でずれない） */
+export function addDays (day: Date, days: number): Date {
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate() + days)
+}
+
+/** 経路の点を間引く（広い期間を地図に出すとき用。最初と最後の点は必ず残す） */
+export function simplifyPath (path: PathPoint[], maxPoints: number): PathPoint[] {
+  if (path.length <= maxPoints || maxPoints < 2) {
+    return path
+  }
+  const step = (path.length - 1) / (maxPoints - 1)
+  const result: PathPoint[] = []
+  for (let i = 0; i < maxPoints; i++) {
+    result.push(path[Math.round(i * step)]!)
+  }
+  return result
 }
 
 /** 記録がある日の一覧（0時のDate、新しい順） */

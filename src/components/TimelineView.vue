@@ -5,28 +5,59 @@
     v-btn(
       icon="mdi-chevron-left"
       variant="text"
-      :disabled="!olderDay"
-      @click="selectDay(olderDay)"
+      :disabled="!canPrev"
+      @click="goPrev"
       )
-    .day-label
-      p.date {{ dayLabel }}
-      p.summary(v-if="dayEntries.length")
-        | 滞在 {{ dayStays.length }}か所
-        template(v-if="dayMoves.length") ・移動 {{ formatDistance(dayMoveDistance) }}
+    .day-label(
+      v-ripple
+      @click="openCalendar"
+      )
+      p.date
+        v-icon.mr-1(size="18") mdi-calendar-month-outline
+        | {{ rangeLabel }}
+      p.summary(v-if="rangeEntries.length")
+        | 滞在 {{ stayCount }}か所
+        template(v-if="moveDistance > 0") ・移動 {{ formatDistance(moveDistance) }}
+      p.summary(v-else) 記録なし
     v-btn(
       icon="mdi-chevron-right"
       variant="text"
-      :disabled="!newerDay"
-      @click="selectDay(newerDay)"
+      :disabled="!canNext"
+      @click="goNext"
       )
+  //-- 期間の切り替えと「今日に戻る」 --
+  .period-bar
+    v-btn-toggle(
+      v-model="mode"
+      mandatory
+      density="compact"
+      variant="outlined"
+      divided
+      color="primary"
+      )
+      v-btn(
+        v-for="p of periods"
+        :key="p.value"
+        :value="p.value"
+        size="small"
+        ) {{ p.label }}
+    v-spacer
+    v-btn(
+      v-if="!isTodaySelected"
+      size="small"
+      variant="tonal"
+      color="primary"
+      prepend-icon="mdi-calendar-today"
+      @click="goToday"
+      ) 今日に戻る
   //-- 地図 --
   .map-wrap
     LMap(
-      v-if="dayEntries.length"
+      v-if="rangeEntries.length"
       :zoom="15"
       :center="initialCenter"
       :use-global-leaflet="false"
-      :options="{ zoomControl: false, attributionControl: true }"
+      :options="{ zoomControl: false, attributionControl: true, preferCanvas: true }"
       style="height: 100%; width: 100%"
       @ready="onMapReady"
       )
@@ -36,77 +67,142 @@
       )
       //- 移動経路
       LPolyline(
-        v-for="item of dayMoves"
-        :key="'move-' + item.entry.start"
-        :lat-lngs="item.entry.path.map(p => [p[0], p[1]])"
-        :color="selectedKey === item.key ? '#ff5722' : '#1e88e5'"
-        :weight="selectedKey === item.key ? 6 : 4"
-        :opacity="selectedKey === null || selectedKey === item.key ? 0.9 : 0.4"
-        @click="select(item)"
+        v-for="m of mapMoves"
+        :key="m.key"
+        :lat-lngs="m.latLngs"
+        :color="selectedKey === m.key ? '#ff5722' : '#1e88e5'"
+        :weight="selectedKey === m.key ? 6 : (mode === 'day' ? 4 : 3)"
+        :opacity="selectedKey === null || selectedKey === m.key ? 0.85 : 0.35"
         )
-      //- 滞在地点
-      LMarker(
-        v-for="item of dayStays"
-        :key="'stay-' + item.entry.start"
-        :lat-lng="[item.entry.lat, item.entry.lng]"
-        @click="select(item)"
-        )
-        LIcon(
-          :icon-size="[28, 28]"
-          :icon-anchor="[14, 14]"
-          class-name="timeline-stay-icon"
+      //- 1日表示：番号付きの滞在地点
+      template(v-if="mode === 'day'")
+        LMarker(
+          v-for="item of dayStays"
+          :key="'stay-' + item.entry.start"
+          :lat-lng="[item.entry.lat, item.entry.lng]"
+          @click="select(item)"
           )
-          .stay-badge(:class="{ selected: selectedKey === item.key }") {{ item.no }}
+          LIcon(
+            :icon-size="[28, 28]"
+            :icon-anchor="[14, 14]"
+            class-name="timeline-stay-icon"
+            )
+            .stay-badge(:class="{ selected: selectedKey === item.key }") {{ item.no }}
+      //- 期間表示：同じ場所の滞在をまとめた円
+      template(v-else)
+        LCircleMarker(
+          v-for="spot of staySpots"
+          :key="spot.key"
+          :lat-lng="[spot.lat, spot.lng]"
+          :radius="spot.radius"
+          color="#ffffff"
+          :weight="2"
+          fill-color="#1e88e5"
+          :fill-opacity="0.85"
+          )
+          LTooltip {{ spot.count }}回・合計{{ formatDuration(spot.duration) }}
     .no-data(v-else)
       v-icon(size="48") mdi-map-marker-off-outline
-      p この日の記録はありません
+      p {{ mode === 'day' ? 'この日の記録はありません' : 'この期間の記録はありません' }}
   //-- 一覧 --
   .list(ref="list")
-    .item(
-      v-for="item of dayItems"
-      :key="item.key"
-      :class="[item.entry.type, { selected: selectedKey === item.key }]"
-      v-ripple
-      @click="select(item)"
-      )
-      .time
-        p {{ formatTime(item.entry.start) }}
-      .rail
-        .dot(v-if="item.entry.type === 'stay'") {{ item.no }}
-        .icon(v-else)
-          v-icon(size="18") {{ moveIcon(item.entry) }}
-      .body
-        template(v-if="item.entry.type === 'stay'")
+    //- 1日表示：滞在と移動
+    template(v-if="mode === 'day'")
+      .item(
+        v-for="item of dayItems"
+        :key="item.key"
+        v-ripple
+        :class="[item.entry.type, { selected: selectedKey === item.key }]"
+        @click="select(item)"
+        )
+        .time
+          p {{ formatTime(item.entry.start) }}
+        .rail
+          .dot(v-if="item.entry.type === 'stay'") {{ item.no }}
+          .icon(v-else)
+            v-icon(size="18") {{ moveIcon(item.entry) }}
+        .body
+          template(v-if="item.entry.type === 'stay'")
+            p.title
+              | 滞在
+              span.now(v-if="item.ongoing") 現在地
+            p.sub {{ formatTime(item.entry.start) }} 〜 {{ item.ongoing ? '現在' : formatTime(item.entry.end) }}（{{ formatDuration(item.entry.end - item.entry.start) }}）
+            p.address(v-if="item.entry.address") {{ item.entry.address }}
+            p.address.loading(v-else-if="loadingAddressKey === item.key") 住所を調べています...
+            v-btn.address-button(
+              v-else
+              size="small"
+              variant="tonal"
+              color="#1e88e5"
+              prepend-icon="mdi-map-search-outline"
+              @click.stop="lookupAddress(item)"
+              ) 住所を調べる
+          template(v-else)
+            p.title
+              | {{ moveLabel(item.entry) }}
+              span.now(v-if="item.ongoing") 移動中
+            p.sub {{ formatDistance(item.distance) }}・{{ formatDuration(item.entry.end - item.entry.start) }}
+      p.empty(v-if="!dayItems.length") 記録がありません。アプリを開いている間、または位置情報サービスが動いている間に記録されます。
+    //- 期間表示：日ごとのまとめ
+    template(v-else)
+      .day-row(
+        v-for="d of daySummaries"
+        :key="d.time"
+        v-ripple
+        @click="openDay(d.day)"
+        )
+        .date-box(:class="{ sunday: d.day.getDay() === 0, saturday: d.day.getDay() === 6 }")
+          p.md {{ d.day.getMonth() + 1 }}/{{ d.day.getDate() }}
+          p.week {{ weekName(d.day) }}
+        .body
           p.title
-            | 滞在
-            span.now(v-if="item.ongoing") 現在地
-          p.sub {{ formatTime(item.entry.start) }} 〜 {{ item.ongoing ? '現在' : formatTime(item.entry.end) }}（{{ formatDuration(item.entry.end - item.entry.start) }}）
-          p.address(v-if="item.entry.address") {{ item.entry.address }}
-          p.address.loading(v-else-if="loadingAddressKey === item.key") 住所を調べています...
-          v-btn.address-button(
-            v-else
-            size="small"
-            variant="tonal"
-            color="#1e88e5"
-            prepend-icon="mdi-map-search-outline"
-            @click.stop="lookupAddress(item)"
-            ) 住所を調べる
-        template(v-else)
-          p.title
-            | {{ moveLabel(item.entry) }}
-            span.now(v-if="item.ongoing") 移動中
-          p.sub {{ formatDistance(item.distance) }}・{{ formatDuration(item.entry.end - item.entry.start) }}
-    p.empty(v-if="!dayItems.length") 記録がありません。アプリを開いている間、または位置情報サービスが動いている間に記録されます。
+            | 滞在 {{ d.stays }}か所
+            template(v-if="d.distance > 0") ・移動 {{ formatDistance(d.distance) }}
+          p.sub {{ formatClock(d.first) }} 〜 {{ formatClock(d.last) }}
+        v-icon.chevron mdi-chevron-right
+      p.empty(v-if="!daySummaries.length") この期間の記録はありません
+  //-- カレンダー --
+  v-dialog(
+    v-model="calendarDialog"
+    max-width="380"
+    )
+    v-card
+      v-date-picker(
+        v-model="calendarValue"
+        title="日付を選択"
+        :max="today"
+        :allowed-dates="isAllowedDate"
+        show-adjacent-months
+        width="100%"
+        )
+      v-card-actions
+        v-btn(
+          variant="text"
+          prepend-icon="mdi-calendar-today"
+          @click="calendarDialog = false; goToday()"
+          ) 今日
+        v-spacer
+        v-btn(
+          variant="text"
+          @click="calendarDialog = false"
+          ) キャンセル
+        v-btn(
+          variant="flat"
+          color="primary"
+          @click="pickCalendarDate"
+          ) 表示
 </template>
 
 <script lang="ts">
   import type { PropType } from 'vue'
-  import { LIcon, LMap, LMarker, LPolyline, LTileLayer } from '@vue-leaflet/vue-leaflet'
+  import { LCircleMarker, LIcon, LMap, LMarker, LPolyline, LTileLayer, LTooltip } from '@vue-leaflet/vue-leaflet'
   import { markRaw } from 'vue'
   import {
+    addDays,
     daysWithData,
-    entriesOfDay,
+    entriesInRange,
     pathLengthM,
+    simplifyPath,
     type TimelineEntry,
     type TimelineMove,
     type TimelineStay,
@@ -124,11 +220,21 @@
     ongoing: boolean
   }
 
+  type Mode = 'day' | 'week' | 'month' | 'year'
+
   const WEEK = ['日', '月', '火', '水', '木', '金', '土']
+  /** 期間表示で地図に出す経路の点の合計の上限（重くならないように間引く） */
+  const MAX_RANGE_PATH_POINTS = 20_000
+
+  function startOfToday (): Date {
+    const d = new Date()
+    d.setHours(0, 0, 0, 0)
+    return d
+  }
 
   export default {
     name: 'TimelineView',
-    components: { LIcon, LMap, LMarker, LPolyline, LTileLayer },
+    components: { LCircleMarker, LIcon, LMap, LMarker, LPolyline, LTileLayer, LTooltip },
     props: {
       /** タイムラインデータ（古い順） */
       entries: {
@@ -143,12 +249,21 @@
     },
     emits: ['address'],
     data () {
-      const today = new Date()
-      today.setHours(0, 0, 0, 0)
       return {
-        selectedDay: today,
+        mode: 'day' as Mode,
+        periods: [
+          { value: 'day' as Mode, label: '1日' },
+          { value: 'week' as Mode, label: '1週間' },
+          { value: 'month' as Mode, label: '1ヶ月' },
+          { value: 'year' as Mode, label: '1年' },
+        ],
+        /** 表示している期間の最終日（0時） */
+        selectedDay: startOfToday(),
+        today: startOfToday(),
         selectedKey: null as string | null,
         loadingAddressKey: null as string | null,
+        calendarDialog: false,
+        calendarValue: startOfToday() as Date | null,
         map: null as any,
         now: Date.now(),
       }
@@ -156,6 +271,57 @@
     computed: {
       days (): Date[] {
         return daysWithData(this.entries)
+      },
+      /** 記録がある日（カレンダーで選べる日の判定用） */
+      dayKeys (): Set<number> {
+        return new Set(this.days.map(d => d.getTime()))
+      },
+      isTodaySelected (): boolean {
+        return this.selectedDay.getTime() === this.today.getTime()
+      },
+      /** 表示期間の開始（0時） */
+      rangeStartDay (): Date {
+        const d = this.selectedDay
+        switch (this.mode) {
+          case 'week': {
+            return addDays(d, -6)
+          }
+          case 'month': {
+            return new Date(d.getFullYear(), d.getMonth() - 1, d.getDate() + 1)
+          }
+          case 'year': {
+            return new Date(d.getFullYear() - 1, d.getMonth(), d.getDate() + 1)
+          }
+          default: {
+            return d
+          }
+        }
+      },
+      rangeStart (): number {
+        return this.rangeStartDay.getTime()
+      },
+      rangeEnd (): number {
+        return addDays(this.selectedDay, 1).getTime()
+      },
+      rangeEntries (): TimelineEntry[] {
+        return entriesInRange(this.entries, this.rangeStart, this.rangeEnd)
+      },
+      rangeLabel (): string {
+        if (this.mode === 'day') {
+          const base = this.formatDate(this.selectedDay, true)
+          const diff = Math.round((this.today.getTime() - this.selectedDay.getTime()) / 86_400_000)
+          if (diff === 0) {
+            return `今日 ${base}`
+          }
+          if (diff === 1) {
+            return `昨日 ${base}`
+          }
+          return base
+        }
+        const head = this.isTodaySelected
+          ? { week: '過去1週間', month: '過去1ヶ月', year: '過去1年' }[this.mode] + ' '
+          : ''
+        return `${head}${this.formatShortDate(this.rangeStartDay)}〜${this.formatShortDate(this.selectedDay)}`
       },
       /** 前の日（記録がある日だけ） */
       olderDay (): Date | null {
@@ -166,28 +332,27 @@
         const newer = this.days.filter(d => d.getTime() > this.selectedDay.getTime())
         return newer.at(-1) ?? null
       },
-      dayLabel (): string {
-        const d = this.selectedDay
-        const today = new Date()
-        today.setHours(0, 0, 0, 0)
-        const diff = Math.round((today.getTime() - d.getTime()) / 86_400_000)
-        const base = `${d.getMonth() + 1}月${d.getDate()}日（${WEEK[d.getDay()]}）`
-        if (diff === 0) {
-          return `今日 ${base}`
+      canPrev (): boolean {
+        if (this.mode === 'day') {
+          return !!this.olderDay
         }
-        if (diff === 1) {
-          return `昨日 ${base}`
+        const oldest = this.days.at(-1)
+        return !!oldest && oldest.getTime() < this.rangeStart
+      },
+      canNext (): boolean {
+        if (this.mode === 'day') {
+          return !!this.newerDay
         }
-        return d.getFullYear() === today.getFullYear() ? base : `${d.getFullYear()}年${base}`
+        return this.selectedDay.getTime() < this.today.getTime()
       },
-      dayEntries (): TimelineEntry[] {
-        return entriesOfDay(this.entries, this.selectedDay)
-      },
-      /** 新しい順の一覧 */
+      /** 1日表示の一覧（新しい順） */
       dayItems (): DayItem[] {
+        if (this.mode !== 'day') {
+          return []
+        }
         const last = this.entries.at(-1)
         let no = 0
-        const items: DayItem[] = this.dayEntries.map(entry => {
+        const items: DayItem[] = this.rangeEntries.map(entry => {
           if (entry.type === 'stay') {
             no++
           }
@@ -205,26 +370,88 @@
       dayStays (): DayItem[] {
         return this.dayItems.filter(i => i.entry.type === 'stay')
       },
-      dayMoves (): (DayItem & { entry: TimelineMove })[] {
-        return this.dayItems.filter(i => i.entry.type === 'move') as (DayItem & { entry: TimelineMove })[]
+      stayCount (): number {
+        return this.rangeEntries.filter(e => e.type === 'stay').length
       },
-      dayMoveDistance (): number {
-        return this.dayMoves.reduce((sum, i) => sum + i.distance, 0)
+      moveDistance (): number {
+        return this.rangeEntries.reduce((sum, e) => sum + (e.type === 'move' ? pathLengthM(e.path) : 0), 0)
+      },
+      /** 地図に描く移動経路（期間表示では間引く） */
+      mapMoves (): { key: string, latLngs: [number, number][] }[] {
+        const moves = this.rangeEntries.filter((e): e is TimelineMove => e.type === 'move')
+        const maxPerMove = this.mode === 'day'
+          ? Number.POSITIVE_INFINITY
+          : Math.max(10, Math.floor(MAX_RANGE_PATH_POINTS / Math.max(1, moves.length)))
+        return moves.map(m => ({
+          key: `move-${m.start}`,
+          latLngs: simplifyPath(m.path, maxPerMove).map(p => [p[0], p[1]] as [number, number]),
+        }))
+      },
+      /** 期間表示用：近い場所（約200m四方）の滞在をまとめたもの */
+      staySpots (): { key: string, lat: number, lng: number, count: number, duration: number, radius: number }[] {
+        const spots = new Map<string, { lat: number, lng: number, count: number, duration: number }>()
+        for (const e of this.rangeEntries) {
+          if (e.type !== 'stay') {
+            continue
+          }
+          const key = `${Math.round(e.lat * 500)},${Math.round(e.lng * 500)}`
+          const spot = spots.get(key)
+          if (spot) {
+            spot.lat = (spot.lat * spot.count + e.lat) / (spot.count + 1)
+            spot.lng = (spot.lng * spot.count + e.lng) / (spot.count + 1)
+            spot.count++
+            spot.duration += e.end - e.start
+          } else {
+            spots.set(key, { lat: e.lat, lng: e.lng, count: 1, duration: e.end - e.start })
+          }
+        }
+        return [...spots.entries()].map(([key, s]) => ({
+          key,
+          ...s,
+          radius: 6 + Math.min(10, Math.log2(s.count) * 2),
+        }))
+      },
+      /** 期間表示用：日ごとのまとめ（新しい順） */
+      daySummaries (): { day: Date, time: number, stays: number, distance: number, first: number, last: number }[] {
+        if (this.mode === 'day') {
+          return []
+        }
+        const map = new Map<number, { day: Date, time: number, stays: number, distance: number, first: number, last: number }>()
+        for (const e of this.rangeEntries) {
+          // 開始が期間より前のものは、期間の初日に含める
+          const startDay = new Date(Math.max(e.start, this.rangeStart))
+          startDay.setHours(0, 0, 0, 0)
+          const time = startDay.getTime()
+          let sum = map.get(time)
+          if (!sum) {
+            sum = { day: startDay, time, stays: 0, distance: 0, first: e.start, last: e.end }
+            map.set(time, sum)
+          }
+          if (e.type === 'stay') {
+            sum.stays++
+          } else {
+            sum.distance += pathLengthM(e.path)
+          }
+          sum.first = Math.min(sum.first, e.start)
+          sum.last = Math.max(sum.last, e.end)
+        }
+        // eslint-disable-next-line unicorn/no-array-sort
+        return [...map.values()].sort((a, b) => b.time - a.time)
       },
       initialCenter (): [number, number] {
-        const first = this.dayItems[0]?.entry
-        return first ? [first.lat, first.lng] : [35.681, 139.767]
+        const last = this.rangeEntries.at(-1)
+        return last ? [last.lat, last.lng] : [35.681, 139.767]
       },
     },
     watch: {
-      dayEntries () {
-        this.$nextTick(() => this.fitToDay())
+      rangeEntries () {
+        this.selectedKey = null
+        this.$nextTick(() => this.fitToRange())
       },
     },
     mounted () {
       // 今日の記録がなければ、記録がある最新の日を表示する
-      const today = this.selectedDay.getTime()
-      if (!this.days.some(d => d.getTime() === today) && this.days.length > 0) {
+      if (!this.dayKeys.has(this.today.getTime()) && this.days.length > 0) {
         this.selectedDay = this.days[0]!
       }
     },
@@ -234,28 +461,92 @@
         // ダイアログの表示アニメーション後にサイズを再計算する
         setTimeout(() => {
           this.map?.invalidateSize()
-          this.fitToDay()
+          this.fitToRange()
         }, 350)
       },
-      selectDay (day: Date | null) {
-        if (!day) {
-          return
+      goPrev () {
+        switch (this.mode) {
+          case 'day': {
+            if (this.olderDay) {
+              this.selectedDay = this.olderDay
+            }
+            break
+          }
+          case 'week': {
+            this.selectedDay = addDays(this.selectedDay, -7)
+            break
+          }
+          case 'month': {
+            this.selectedDay = addDays(this.rangeStartDay, -1)
+            break
+          }
+          case 'year': {
+            this.selectedDay = addDays(this.rangeStartDay, -1)
+            break
+          }
         }
-        this.selectedKey = null
+      },
+      goNext () {
+        let next: Date
+        switch (this.mode) {
+          case 'day': {
+            if (!this.newerDay) {
+              return
+            }
+            next = this.newerDay
+            break
+          }
+          case 'week': {
+            next = addDays(this.selectedDay, 7)
+            break
+          }
+          case 'month': {
+            next = new Date(this.selectedDay.getFullYear(), this.selectedDay.getMonth() + 1, this.selectedDay.getDate())
+            break
+          }
+          default: {
+            next = new Date(this.selectedDay.getFullYear() + 1, this.selectedDay.getMonth(), this.selectedDay.getDate())
+          }
+        }
+        this.selectedDay = next.getTime() > this.today.getTime() ? this.today : next
+      },
+      goToday () {
+        this.today = startOfToday()
+        this.selectedDay = this.today
+      },
+      openDay (day: Date) {
+        this.mode = 'day'
         this.selectedDay = day
       },
-      /** その日のすべての地点が入るように地図を合わせる */
-      fitToDay () {
+      openCalendar () {
+        this.calendarValue = this.selectedDay
+        this.calendarDialog = true
+      },
+      pickCalendarDate () {
+        if (this.calendarValue) {
+          const d = new Date(this.calendarValue)
+          d.setHours(0, 0, 0, 0)
+          this.selectedDay = d
+        }
+        this.calendarDialog = false
+      },
+      /** カレンダーで選べる日：記録がある日と今日 */
+      isAllowedDate (value: unknown): boolean {
+        const d = new Date(value as string | number | Date)
+        d.setHours(0, 0, 0, 0)
+        return this.dayKeys.has(d.getTime()) || d.getTime() === this.today.getTime()
+      },
+      /** 表示期間のすべての地点が入るように地図を合わせる */
+      fitToRange () {
         if (!this.map) {
           return
         }
         const points: [number, number][] = []
-        for (const e of this.dayEntries) {
-          if (e.type === 'move') {
-            for (const p of e.path) {
-              points.push([p[0], p[1]])
-            }
-          } else {
+        for (const m of this.mapMoves) {
+          points.push(...m.latLngs)
+        }
+        for (const e of this.rangeEntries) {
+          if (e.type === 'stay') {
             points.push([e.lat, e.lng])
           }
         }
@@ -274,7 +565,7 @@
       select (item: DayItem) {
         this.selectedKey = this.selectedKey === item.key ? null : item.key
         if (this.selectedKey === null) {
-          this.fitToDay()
+          this.fitToRange()
           return
         }
         if (item.entry.type === 'move') {
@@ -319,13 +610,30 @@
         const hours = (move.end - move.start) / 3_600_000
         return hours > 0 ? pathLengthM(move.path) / 1000 / hours : 0
       },
+      weekName (d: Date): string {
+        return WEEK[d.getDay()]!
+      },
+      /** 12月8日（火）。年が違うときは年も付ける */
+      formatDate (d: Date, withWeek: boolean): string {
+        const base = `${d.getMonth() + 1}月${d.getDate()}日${withWeek ? `（${WEEK[d.getDay()]}）` : ''}`
+        return d.getFullYear() === this.today.getFullYear() ? base : `${d.getFullYear()}年${base}`
+      },
+      /** 12/8。今年以外は 2025/12/8 */
+      formatShortDate (d: Date): string {
+        const md = `${d.getMonth() + 1}/${d.getDate()}`
+        return d.getFullYear() === this.today.getFullYear() ? md : `${d.getFullYear()}/${md}`
+      },
+      formatClock (t: number): string {
+        const d = new Date(t)
+        return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`
+      },
+      /** 1日表示用：別の日なら日付も付ける */
       formatTime (t: number): string {
         const d = new Date(t)
-        const hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`
         const sameDay = d.getFullYear() === this.selectedDay.getFullYear()
           && d.getMonth() === this.selectedDay.getMonth()
           && d.getDate() === this.selectedDay.getDate()
-        return sameDay ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`
+        return sameDay ? this.formatClock(t) : `${d.getMonth() + 1}/${d.getDate()} ${this.formatClock(t)}`
       },
       formatDuration (ms: number): string {
         const min = Math.max(0, Math.round(ms / 60_000))
@@ -360,9 +668,15 @@
   padding: 0 4px;
   .day-label {
     text-align: center;
+    padding: 4px 12px;
+    border-radius: 8px;
+    cursor: pointer;
     .date {
       font-weight: bold;
       font-size: 1.05em;
+      display: flex;
+      align-items: center;
+      justify-content: center;
     }
     .summary {
       font-size: 0.8em;
@@ -370,8 +684,14 @@
     }
   }
 }
+.period-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 8px;
+}
 .map-wrap {
-  height: 40%;
+  height: 38%;
   min-height: 200px;
   flex-shrink: 0;
   position: relative;
@@ -499,6 +819,47 @@
         margin-top: 4px;
         letter-spacing: normal;
       }
+    }
+  }
+  .day-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    cursor: pointer;
+    border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.08);
+    .date-box {
+      width: 3.4em;
+      flex-shrink: 0;
+      text-align: center;
+      .md {
+        font-weight: bold;
+        font-size: 1.05em;
+      }
+      .week {
+        font-size: 0.8em;
+        opacity: 0.7;
+      }
+      &.sunday {
+        color: #e53935;
+      }
+      &.saturday {
+        color: #1e88e5;
+      }
+    }
+    .body {
+      flex: 1;
+      min-width: 0;
+      .title {
+        font-weight: bold;
+      }
+      .sub {
+        font-size: 0.85em;
+        opacity: 0.7;
+      }
+    }
+    .chevron {
+      opacity: 0.5;
     }
   }
   .empty {

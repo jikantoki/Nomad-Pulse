@@ -66,6 +66,25 @@ public class LocationForegroundService extends Service {
     /** このプロセスでサービスが動いているか */
     private static volatile boolean running = false;
 
+    /** 画面（Vue）へ位置を渡すためのリスナー */
+    public interface LocationUpdateListener {
+        void onLocation(Location location);
+    }
+
+    private static volatile LocationUpdateListener locationUpdateListener;
+    /** 最後に取得した一番よい位置 */
+    private static volatile Location lastLocation;
+
+    /** 画面へ位置を渡すリスナーを設定する（null で解除） */
+    public static void setLocationUpdateListener(LocationUpdateListener listener) {
+        locationUpdateListener = listener;
+    }
+
+    /** 最後に取得した位置（まだなければ null） */
+    public static Location getLastLocation() {
+        return lastLocation;
+    }
+
     private LocationManager locationManager;
     private HandlerThread workerThread;
     private volatile Handler workerHandler;
@@ -256,6 +275,15 @@ public class LocationForegroundService extends Service {
         }
         if (isBetterLocation(location, bestLocation)) {
             bestLocation = location;
+        }
+        lastLocation = bestLocation;
+        LocationUpdateListener listener = locationUpdateListener;
+        if (listener != null && bestLocation != null) {
+            try {
+                listener.onLocation(bestLocation);
+            } catch (Exception e) {
+                Log.w(TAG, "画面への位置の通知に失敗しました", e);
+            }
         }
         maybeSend();
     }

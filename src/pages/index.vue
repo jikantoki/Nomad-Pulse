@@ -453,7 +453,7 @@ div(style="height: 100%; width: 100%")
   import TimelineView from '@/components/TimelineView.vue'
 
   import muniArray from '@/js/muni'
-  import { openBatteryOptimizationSettings } from '@/js/nativeService'
+  import { openBatteryOptimizationSettings, watchNativeLocation } from '@/js/nativeService'
   import { addTimelinePoint, normalizeTimeline, type TimelineEntry } from '@/js/timeline'
   // @ts-ignore
   import mixins from '@/mixins/mixins'
@@ -524,6 +524,8 @@ div(style="height: 100%; width: 100%")
         acceptDialog: false,
         /** setIntervalしたものをクリアする用 */
         updateLocationInterval: null as any,
+        /** Androidのネイティブ位置情報の受信を止める関数 */
+        stopNativeLocation: null as null | (() => void),
         /** 友達リスト */
         friendList: [] as any[],
         /** 設定ストア */
@@ -704,8 +706,16 @@ div(style="height: 100%; width: 100%")
         )
       }
 
-      // ネイティブアプリでは位置情報のバックグラウンド追跡
-      if (Capacitor.getPlatform() !== 'web') {
+      if (Capacitor.getPlatform() === 'android') {
+        /**
+         * Androidでは、アプリ独自の位置情報サービス（LocationForegroundService）から位置を受け取る
+         * （BackgroundGeolocation も使うと常駐通知が2つになるため使わない）
+         */
+        this.stopNativeLocation = await watchNativeLocation(location => {
+          this.lastGetLocation = [location.latitude, location.longitude]
+        })
+      } else if (Capacitor.getPlatform() !== 'web') {
+        // iOSなどでは位置情報のバックグラウンド追跡にプラグインを使う
         BackgroundGeolocation.addWatcher({
           backgroundMessage: 'バックグラウンドで位置情報を取得しています。タスクキルしないでください。',
           backgroundTitle: '位置情報取得中',
@@ -822,6 +832,7 @@ div(style="height: 100%; width: 100%")
     },
     unmounted () {
       App.removeAllListeners()
+      this.stopNativeLocation?.()
       clearInterval(this.updateLocationInterval)
       /** 未保存のタイムラインを書き出す */
       this.saveTimeline()
