@@ -1,7 +1,6 @@
 <template lang="pug">
 v-card(
   style="width: 100%; height: 100%;"
-  :class="settings.hidden.isAndroid15OrHigher ? 'top-android-15-or-higher' : ''"
   )
   v-card-actions
     p.ml-2(style="font-size: 1.3em") タイムライン
@@ -15,6 +14,15 @@ v-card(
     .settings-list
       .setting-item(
         v-ripple
+        @click="timelineExportDialog = true"
+        )
+        .icon
+          v-icon mdi-export-variant
+        .text
+          p.title タイムラインデータのエクスポート
+          p.description GPX・CSV・JSON形式で書き出して、他のアプリに送れます
+      .setting-item(
+        v-ripple
         @click="timelineDeleteDialog = true"
         )
         .icon
@@ -22,6 +30,7 @@ v-card(
         .text
           p.title タイムラインデータの削除
           p.description 保存されているタイムラインデータをすべて削除します
+TimelineExportDialog(v-model="timelineExportDialog")
 v-dialog(
   v-model="timelineDeleteDialog"
   max-width="500"
@@ -57,15 +66,18 @@ v-dialog(
 
 <script lang="ts">
   import { Directory, Filesystem } from '@capacitor/filesystem'
+  import TimelineExportDialog from '@/components/TimelineExportDialog.vue'
   import { useMyProfileStore } from '@/stores/myProfile'
   import { useSettingsStore } from '@/stores/settings'
 
   export default {
     name: 'SettingsPage',
+    components: { TimelineExportDialog },
     data () {
       return {
         settings: useSettingsStore(),
         myProfile: useMyProfileStore(),
+        timelineExportDialog: false,
         timelineDeleteDialog: false,
         timelineDeletedDialog: false,
       }
@@ -121,7 +133,4 @@ v-dialog(
     }
   }
 
-  .top-android-15-or-higher {
-    height: calc(100vh - 40px - 16px)!important;
-  }
 </style>

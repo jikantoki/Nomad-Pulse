@@ -79,7 +79,6 @@ div(style="height: 100%; width: 100%")
         )
         v-icon mdi-dots-vertical
         p その他
-    .bottom-android-15-or-higher(v-if="settings.hidden.isAndroid15OrHigher")
   //-- 右下の現在地ボタン --
   .right-bottom-buttons
     .current-button
@@ -90,10 +89,8 @@ div(style="height: 100%; width: 100%")
         style="background-color: rgb(var(--v-theme-primary)); color: white"
         )
         v-icon mdi-crosshairs-gps
-    .bottom-android-15-or-higher(v-if="settings.hidden.isAndroid15OrHigher")
   //-- 左上の友達リストボタン --
   .left-top-buttons
-    .top-android-15-or-higher(v-if="settings.hidden.isAndroid15OrHigher")
     .current-button
       v-btn(
         size="x-large"
@@ -104,7 +101,6 @@ div(style="height: 100%; width: 100%")
         v-icon mdi-account-multiple
   //-- 右上のアカウントボタン --
   .right-top-buttons
-    .top-android-15-or-higher(v-if="settings.hidden.isAndroid15OrHigher")
     .account-button
       .button(
         v-ripple
@@ -162,6 +158,9 @@ div(style="height: 100%; width: 100%")
         .info
           v-icon mdi-map-marker-account
           p {{ detailCardTargetAddress ?? '住所取得中...' }}
+        .info
+          v-icon mdi-map-marker-distance
+          p {{ detailCardTargetDistance ?? '距離計算中...' }}
         .info
           v-icon mdi-clock-outline
           p {{ diffLastGetTime(detailCardTarget.lastGetLocationTime) }}
@@ -233,7 +232,6 @@ div(style="height: 100%; width: 100%")
     v-card(
       style="width: 100%; height: 100%;"
     )
-      .top-android-15-or-higher(v-if="settings.hidden.isAndroid15OrHigher")
       v-card-actions
         p.ml-2(class="headline" style="font-size: 1.3em") ようこそ
         v-spacer
@@ -366,12 +364,11 @@ div(style="height: 100%; width: 100%")
     v-card
       v-card-title(class="headline") バックグラウンドでの通知の許可
       v-card-text
-        p このアプリはバックグラウンドでも動き続けます。端末側の設定画面より、以下の操作を実行してください。
+        p このアプリはバックグラウンドでも動き続けます。以下の操作で、バッテリーを「制限なし」に設定してください。
         ol.ma-6
-          li 「ええで！」を押して「バッテリー使用量設定」を開く
-          li リストから「Nomad Pulse」を選択する
-          li 「バックグラウンドでの使用を許可」を開き、「制限なし」を選択
-          li その後、「戻る」操作でこのアプリまで戻ってきてください！
+          li 「ええで！」を押す
+          li 「バッテリーの最適化を停止しますか？」と表示されたら「許可」を押す
+        p.text-caption 確認が出ずにNomad Pulseのアプリ情報が開いた場合は、「バッテリー」から「制限なし」を選んで、「戻る」操作でこのアプリまで戻ってきてください。
         br
         p ちなみに、タスクキルをすると位置情報が更新できなくなるため、タスクキルはしないようにお願いします。
       v-card-actions
@@ -394,33 +391,32 @@ div(style="height: 100%; width: 100%")
     transition="dialog-bottom-transition"
   )
     v-card(
-      style="width: 100%; height: 100%;"
+      style="width: 100%; height: 100%; display: flex; flex-direction: column;"
     )
-      .top-android-15-or-higher(v-if="settings.hidden.isAndroid15OrHigher")
-      v-card-actions
+      v-card-actions(style="flex-shrink: 0;")
         p.ml-2(class="headline" style="font-size: 1.3em") タイムライン
         v-spacer
+        v-btn(
+          text
+          @click="timelineExportDialog = true"
+          icon="mdi-export-variant"
+          )
         v-btn(
           text
           @click="timelineMode = false"
           icon="mdi-close"
           )
-      v-card-text(style="height: inherit; overflow-y: auto;")
-        p ここにタイムラインコンテンツを表示します。
-        .timeline(
-          v-for="(timeline, index) of sortedTimeline"
-          :key="index"
-        )
-          .timeline-entry
-            .timeline-entry-header
-            .timeline-entry-body
-              p(
-                v-if="timeline.address"
-              ) 住所: {{ timeline.address }}
-              p(
-                v-else
-              ) 位置: 緯度 {{ timeline.lat.toFixed(5) }}, 経度 {{ timeline.lng.toFixed(5) }}
-              p 時間: {{ new Date(timeline.startTimestamp).toLocaleString() }}～{{ new Date(timeline.endTimestamp).toLocaleString() }}
+      .timeline-dialog-body
+        TimelineView(
+          v-if="timelineMode"
+          :entries="timelineData"
+          :get-address="getAddress"
+          @address="onTimelineAddress"
+          )
+  TimelineExportDialog(
+    v-model="timelineExportDialog"
+    :entries="timelineData"
+    )
   v-dialog(
     v-model="acceptDialog"
     persistent
@@ -446,27 +442,25 @@ div(style="height: 100%; width: 100%")
   import { Browser } from '@capacitor/browser'
   import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core'
   import { Device } from '@capacitor/device'
-  import { Directory, Encoding, Filesystem, type ReadFileResult } from '@capacitor/filesystem'
+  import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
   import { Geolocation, type Position } from '@capacitor/geolocation'
   import { Share } from '@capacitor/share'
   import { Toast } from '@capacitor/toast'
   import { LIcon, LMap, LMarker, LTileLayer } from '@vue-leaflet/vue-leaflet'
   import { AndroidSettings, IOSSettings, NativeSettings } from 'capacitor-native-settings'
   import MarkerCluster from '@/components/MarkerCluster.vue'
+  import TimelineExportDialog from '@/components/TimelineExportDialog.vue'
+  import TimelineView from '@/components/TimelineView.vue'
 
   import muniArray from '@/js/muni'
+  import { openBatteryOptimizationSettings } from '@/js/nativeService'
+  import { addTimelinePoint, normalizeTimeline, type TimelineEntry } from '@/js/timeline'
   // @ts-ignore
   import mixins from '@/mixins/mixins'
   import { useMyProfileStore } from '@/stores/myProfile'
   import { useSettingsStore } from '@/stores/settings'
   import 'leaflet/dist/leaflet.css'
   const BackgroundGeolocation = registerPlugin<BackgroundGeolocationPlugin>('BackgroundGeolocation')
-
-  interface TimelineEntry {
-    lat: number
-    lng: number
-    timestamp: string
-  }
 
   export default {
     components: {
@@ -475,6 +469,8 @@ div(style="height: 100%; width: 100%")
       LTileLayer,
       LIcon,
       MarkerCluster,
+      TimelineView,
+      TimelineExportDialog,
     },
     mixins: [mixins],
     data () {
@@ -498,6 +494,8 @@ div(style="height: 100%; width: 100%")
         detailCardTarget: null as {} | null,
         /** 詳細カードに現在の住所を表示 */
         detailCardTargetAddress: null as string | null,
+        /** 詳細カードに現在地からの距離を表示 */
+        detailCardTargetDistance: null as string | null,
         /** オプションダイアログの表示フラグ */
         optionsDialog: false,
         /** タイムラインモードかどうか */
@@ -530,31 +528,13 @@ div(style="height: 100%; width: 100%")
         friendList: [] as any[],
         /** 設定ストア */
         settings: useSettingsStore(),
-        /** タイムラインデータ */
-        timelineData: [] as {
-          lat: number
-          lng: number
-          /** Date.toLocaleString() */
-          startTimestamp: string
-          /** Date.toLocaleString() */
-          endTimestamp: string
-          address: string | null
-        }[],
-        lastUpdatedTimeline: {
-          lat: 0,
-          lng: 0,
-          timestamp: new Date(0).toLocaleDateString(),
-        } as TimelineEntry,
+        /** タイムラインデータ（古い順、滞在と移動） */
+        timelineData: [] as TimelineEntry[],
+        /** タイムラインを最後にファイルへ保存した時刻 */
+        timelineSavedAt: 0,
+        /** タイムラインのエクスポートダイアログ */
+        timelineExportDialog: false,
       }
-    },
-    computed: {
-      /** 新しい順タイムライン */
-      sortedTimeline () {
-        // eslint-disable-next-line vue/no-side-effects-in-computed-properties, unicorn/no-array-sort
-        return this.timelineData.sort((a, b) => {
-          return new Date(b.endTimestamp).getTime() - new Date(a.endTimestamp).getTime()
-        })
-      },
     },
     watch: {
       /** プロフィール詳細を押された時に、現在の住所を表示する */
@@ -562,10 +542,22 @@ div(style="height: 100%; width: 100%")
         handler: async function (newProfile) {
           if (!newProfile || !newProfile.location) {
             this.detailCardTargetAddress = null
+            this.detailCardTargetDistance = null
             return
           } else {
             const latlng = newProfile.location
             this.detailCardTargetAddress = await this.getAddress(latlng[0], latlng[1])
+            if (this.myLocation[0] && this.myLocation[1]) {
+              const meters = this.calcDistance(
+                [this.myLocation[0], this.myLocation[1]],
+                [latlng[0], latlng[1]],
+              )
+              this.detailCardTargetDistance = meters < 1000
+                ? `約 ${Math.round(meters)} m`
+                : `約 ${(meters / 1000).toFixed(1)} km`
+            } else {
+              this.detailCardTargetDistance = null
+            }
             return
           }
         },
@@ -576,29 +568,6 @@ div(style="height: 100%; width: 100%")
       optionsDialog: {
         handler: async function (dialog: boolean) {
           localStorage.setItem('welcomeDialog', String(dialog))
-        },
-      },
-      timelineMode: {
-        handler: async function (mode: boolean) {
-          if (!mode) {
-            return
-          }
-          // タイムラインを開いたタイミングで、住所を取得する
-          let cnt = 0
-          for (const entry of this.timelineData) {
-            if (entry.address) {
-              cnt++
-              continue
-            }
-            this.timelineData[cnt]!.address = await this.getAddress(entry.lat, entry.lng)
-            cnt++
-          }
-          await Filesystem.writeFile({
-            path: 'timeline.json',
-            directory: Directory.Data,
-            encoding: Encoding.UTF8,
-            data: JSON.stringify(this.timelineData),
-          })
         },
       },
     },
@@ -720,32 +689,8 @@ div(style="height: 100%; width: 100%")
         }
       })
 
-      // ローカルにタイムラインデータを保存
-      /** タイムラインデータ */
-      let file: ReadFileResult
-      try {
-        file = await Filesystem.readFile({
-          path: 'timeline.json',
-          directory: Directory.Data,
-          encoding: Encoding.UTF8,
-        })
-      } catch {
-        await Filesystem.writeFile({
-          path: 'timeline.json',
-          directory: Directory.Data,
-          encoding: Encoding.UTF8,
-          data: JSON.stringify([]),
-        })
-
-        file = await Filesystem.readFile({
-          path: 'timeline.json',
-          directory: Directory.Data,
-          encoding: Encoding.UTF8,
-        })
-      }
-
-      // @ts-ignore
-      this.timelineData = JSON.parse(file.data)
+      /** ローカルに保存したタイムラインデータを読み込む */
+      await this.loadTimeline()
 
       // Webの場合は従来のAPIで位置情報追跡
       if (Capacitor.getPlatform() === 'web') {
@@ -878,8 +823,50 @@ div(style="height: 100%; width: 100%")
     unmounted () {
       App.removeAllListeners()
       clearInterval(this.updateLocationInterval)
+      /** 未保存のタイムラインを書き出す */
+      this.saveTimeline()
     },
     methods: {
+      /** タイムラインをファイルから読み込む（旧形式は変換し、増えすぎた行を整理する） */
+      async loadTimeline () {
+        let raw: unknown = []
+        try {
+          const file = await Filesystem.readFile({
+            path: 'timeline.json',
+            directory: Directory.Data,
+            encoding: Encoding.UTF8,
+          })
+          raw = JSON.parse(String(file.data))
+        } catch {
+          raw = []
+        }
+        const before = Array.isArray(raw) ? raw.length : 0
+        this.timelineData = normalizeTimeline(raw)
+        if (before !== this.timelineData.length || before === 0) {
+          await this.saveTimeline()
+        }
+      },
+      /** タイムラインをファイルに保存する */
+      async saveTimeline () {
+        this.timelineSavedAt = Date.now()
+        try {
+          await Filesystem.writeFile({
+            path: 'timeline.json',
+            directory: Directory.Data,
+            encoding: Encoding.UTF8,
+            data: JSON.stringify(this.timelineData),
+          })
+        } catch (error) {
+          console.error('タイムラインの保存に失敗しました', error)
+        }
+      },
+      /** タイムライン画面で調べた住所を保存する */
+      async onTimelineAddress (entry: TimelineEntry, address: string) {
+        if (entry.type === 'stay') {
+          entry.address = address
+          await this.saveTimeline()
+        }
+      },
       /** 位置情報監視のコールバック */
       async watchPosition (position: {
         coords: {
@@ -967,60 +954,12 @@ div(style="height: 100%; width: 100%")
             }
           }
 
-          /** タイムラインデータをストレージと同期 */
-          let file: ReadFileResult
-          try {
-            file = await Filesystem.readFile({
-              path: 'timeline.json',
-              directory: Directory.Data,
-              encoding: Encoding.UTF8,
-            })
-          } catch {
-            await Filesystem.writeFile({
-              path: 'timeline.json',
-              directory: Directory.Data,
-              encoding: Encoding.UTF8,
-              data: JSON.stringify([]),
-            })
-
-            file = await Filesystem.readFile({
-              path: 'timeline.json',
-              directory: Directory.Data,
-              encoding: Encoding.UTF8,
-            })
+          /** タイムラインに記録（滞在・移動の判定は src/js/timeline.ts） */
+          const changed = addTimelinePoint(this.timelineData, lat, lng)
+          // 行が増減したときはすぐ、それ以外は30秒に1回だけ保存する
+          if (changed || Date.now() - this.timelineSavedAt > 30_000) {
+            await this.saveTimeline()
           }
-          // @ts-ignore
-          this.timelineData = JSON.parse(file.data)
-
-          // @ts-ignore
-          const distance = this.calcDistance(
-            [lat, lng],
-            [this.lastUpdatedTimeline.lat, this.lastUpdatedTimeline.lng],
-          )
-          if (distance < 20 && this.timelineData.length > 0) {
-            // 20メートル以内の移動なら、最後のデータの終了時間を更新するだけにする
-            this.timelineData.at(-1)!.endTimestamp = new Date().toLocaleString()
-          } else {
-            this.timelineData.push({
-              lat,
-              lng,
-              startTimestamp: new Date().toLocaleString(),
-              endTimestamp: new Date().toLocaleString(),
-              address: null,
-            })
-            this.lastUpdatedTimeline = {
-              lat,
-              lng,
-              timestamp: new Date().toLocaleString(),
-            }
-          }
-          // ローカルにタイムラインデータを保存
-          await Filesystem.writeFile({
-            path: 'timeline.json',
-            directory: Directory.Data,
-            encoding: Encoding.UTF8,
-            data: JSON.stringify(this.timelineData),
-          })
         }
 
         return
@@ -1131,10 +1070,18 @@ div(style="height: 100%; width: 100%")
       },
       /** 位置情報のバックグラウンド追跡設定を開く */
       async requestBackground () {
-        await NativeSettings.open({
-          optionAndroid: AndroidSettings.BatteryOptimization,
-          optionIOS: IOSSettings.App,
-        })
+        /** Androidでは Nomad Pulse だけの「バッテリー最適化を停止」画面を開く */
+        const ignoring = await openBatteryOptimizationSettings()
+        if (ignoring === null) {
+          await NativeSettings.open({
+            optionAndroid: AndroidSettings.BatteryOptimization,
+            optionIOS: IOSSettings.App,
+          })
+        } else if (ignoring) {
+          Toast.show({ text: 'バッテリーを「制限なし」に設定しました' })
+        } else {
+          Toast.show({ text: 'バッテリーが「制限なし」になっていません。設定画面から変更できます' })
+        }
         this.requestBackgroundDialog = false
         this.setCurrentPosition()
       },
@@ -1307,6 +1254,10 @@ div(style="height: 100%; width: 100%")
 </script>
 
 <style lang="scss" scoped>
+.timeline-dialog-body {
+  flex: 1;
+  min-height: 0;
+}
 .right-bottom-buttons {
   position: fixed;
   right: 16px;
@@ -1399,16 +1350,6 @@ div(style="height: 100%; width: 100%")
       }
     }
   }
-  .bottom-android-15-or-higher {
-    width: 100%;
-  }
-}
-
-.bottom-android-15-or-higher {
-  height: 16px;
-}
-.top-android-15-or-higher {
-  height: 40px;
 }
 
 .options-list {

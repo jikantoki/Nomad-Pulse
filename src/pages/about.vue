@@ -1,7 +1,6 @@
 <template lang="pug">
 v-card(
   style="width: 100%; height: 100%;"
-  :class="settings.hidden.isAndroid15OrHigher ? 'top-android-15-or-higher' : ''"
   )
   v-card-actions
     p.ml-2(style="font-size: 1.3em") このアプリについて
@@ -133,7 +132,6 @@ v-card(
 
 <script lang="ts">
   import { Browser } from '@capacitor/browser'
-  import { Device } from '@capacitor/device'
   import { Toast } from '@capacitor/toast'
   import { useSettingsStore } from '@/stores/settings'
   import PackageJson from '../../package.json'
@@ -146,20 +144,7 @@ v-card(
         settings: useSettingsStore(),
       }
     },
-    async mounted () {
-      /** ステータスバーがWebViewをオーバーレイしないように設定 */
-      const info = await Device.getInfo()
-      this.settings.hidden.isAndroid15OrHigher = info.platform === 'android' && Number(info.osVersion) >= 15 ? true : false
-
-      // 開発者オプション
-      const developerOptions = localStorage.getItem('developerOptions')
-      if (developerOptions) {
-        const options = JSON.parse(developerOptions)
-        if (options.statusBarNotch !== undefined) {
-          this.settings.hidden.isAndroid15OrHigher = options.statusBarNotch
-        }
-      }
-    },
+    async mounted () {},
     methods: {
       /** 開発者オプションを有効にする */
       async developerOptionToggle () {
@@ -224,8 +209,5 @@ v-card(
         }
       }
     }
-  }
-  .top-android-15-or-higher {
-    height: calc(100vh - 40px - 16px)!important;
   }
 </style>

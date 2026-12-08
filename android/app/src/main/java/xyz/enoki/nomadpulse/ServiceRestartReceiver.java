@@ -3,10 +3,19 @@ package xyz.enoki.nomadpulse;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Build;
 
+/**
+ * 端末起動時・アプリ更新時・サービス終了時に、位置情報サービスを起動し直すレシーバー
+ * <p>
+ * アプリを一度も開いていなくても位置情報を送信できるようにするためのもの。
+ * いずれもアプリが画面に出ていない状態からの起動になるため、
+ * 位置情報の「常に許可」がない場合は起動しない（{@link LocationForegroundService#start}）。
+ * </p>
+ */
 public class ServiceRestartReceiver extends BroadcastReceiver {
-    private static final String ACTION_RESTART_SERVICE = "xyz.enoki.nomadpulse.ACTION_RESTART_SERVICE";
+    /** 一部の機種（HTC・Xiaomiなど）が送る高速起動完了のアクション */
+    private static final String ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON";
+    private static final String ACTION_HTC_QUICKBOOT_POWERON = "com.htc.intent.action.QUICKBOOT_POWERON";
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -19,31 +28,24 @@ public class ServiceRestartReceiver extends BroadcastReceiver {
             return;
         }
 
-        // Verify that the intent is one we expect and from a trusted source
-        if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
-            // BOOT_COMPLETED is a system action, safe to handle
-            startLocationServiceIfPermitted(context);
-        } else if (ACTION_RESTART_SERVICE.equals(action)) {
-            // Our custom action - verify it's from our own package
-            if (context.getPackageName().equals(intent.getPackage()) || 
-                intent.getComponent() != null && 
-                context.getPackageName().equals(intent.getComponent().getPackageName())) {
-                startLocationServiceIfPermitted(context);
-            }
-        }
-    }
-
-    private void startLocationServiceIfPermitted(Context context) {
-        // Only start the service if we have location permissions
-        if (!PermissionUtils.hasLocationPermissions(context)) {
-            return;
-        }
-
-        Intent serviceIntent = new Intent(context, LocationForegroundService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(serviceIntent);
-        } else {
-            context.startService(serviceIntent);
+        switch (action) {
+            case Intent.ACTION_BOOT_COMPLETED:
+            case Intent.ACTION_MY_PACKAGE_REPLACED:
+            case ACTION_QUICKBOOT_POWERON:
+            case ACTION_HTC_QUICKBOOT_POWERON:
+                // システムからのアクションなので、そのまま処理してよい
+                LocationForegroundService.start(context, true);
+                break;
+            case LocationForegroundService.ACTION_RESTART_SERVICE:
+                // 独自アクションは自分のパッケージから送られたものだけ処理する
+                if (context.getPackageName().equals(intent.getPackage())
+                    || intent.getComponent() != null
+                    && context.getPackageName().equals(intent.getComponent().getPackageName())) {
+                    LocationForegroundService.start(context, true);
+                }
+                break;
+            default:
+                break;
         }
     }
 }

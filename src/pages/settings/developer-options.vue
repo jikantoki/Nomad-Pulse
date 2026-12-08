@@ -1,7 +1,6 @@
 <template lang="pug">
 v-card(
   style="width: 100%; height: 100%;"
-  :class="settings.hidden.isAndroid15OrHigher ? 'top-android-15-or-higher' : ''"
   )
   v-card-actions
     p.ml-2(style="font-size: 1.3em") 開発者オプション
@@ -14,34 +13,6 @@ v-card(
   v-card-text(style="height: inherit; overflow-y: auto;")
     p ここに表示されている設定項目は、一部アプリの再起動が必要なものがあります。
     .settings-list
-      .setting-item
-        .icon
-          v-icon mdi-cellphone-settings
-        .text
-          p.title ステータスバーの切り欠きを強制変更
-          p.description Android 15以降用の機能でステータスバーの切り欠きを強制的に表示・非表示にします
-      .setting-button-item
-        .li(
-          v-ripple
-          :class="settings.developerOptions.statusBarNotch === 'default' ? 'selected' : null"
-          @click="settings.developerOptions.statusBarNotch = 'default'"
-        )
-          v-icon(size="x-large") mdi-sync
-          p デフォルト
-        .li(
-          v-ripple
-          :class="settings.developerOptions.statusBarNotch === 'true' ? 'selected' : null"
-          @click="settings.developerOptions.statusBarNotch = 'true'"
-        )
-          v-icon(size="x-large") mdi-check
-          p 有効
-        .li(
-          v-ripple
-          :class="settings.developerOptions.statusBarNotch === 'false' ? 'selected' : null"
-          @click="settings.developerOptions.statusBarNotch = 'false'"
-        )
-          v-icon(size="x-large") mdi-close
-          p 無効
       .setting-item(
         v-ripple
         @click="$router.push('/tutorial')"
@@ -167,7 +138,4 @@ v-dialog(
     }
   }
 
-  .top-android-15-or-higher {
-    height: calc(100vh - 40px - 16px)!important;
-  }
 </style>

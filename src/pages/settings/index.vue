@@ -1,7 +1,6 @@
 <template lang="pug">
 v-card(
   style="width: 100%; height: 100%;"
-  :class="settings.hidden.isAndroid15OrHigher ? 'top-android-15-or-higher' : ''"
   )
   v-card-actions
     p.ml-2(style="font-size: 1.3em") 設定
@@ -132,7 +131,9 @@ v-dialog(
 
 <script lang="ts">
   import { Browser } from '@capacitor/browser'
+  import { Toast } from '@capacitor/toast'
   import { AndroidSettings, IOSSettings, NativeSettings } from 'capacitor-native-settings'
+  import { openBatteryOptimizationSettings } from '@/js/nativeService'
   import { useMyProfileStore } from '@/stores/myProfile'
   import { useSettingsStore } from '@/stores/settings'
 
@@ -162,10 +163,18 @@ v-dialog(
         })
       },
       async openBatterySettings () {
-        await NativeSettings.open({
-          optionAndroid: AndroidSettings.BatteryOptimization,
-          optionIOS: IOSSettings.App,
-        })
+        /** Androidでは Nomad Pulse だけの「バッテリー最適化を停止」画面を開く */
+        const ignoring = await openBatteryOptimizationSettings()
+        if (ignoring === null) {
+          await NativeSettings.open({
+            optionAndroid: AndroidSettings.BatteryOptimization,
+            optionIOS: IOSSettings.App,
+          })
+        } else if (ignoring) {
+          Toast.show({ text: 'バッテリーは「制限なし」に設定されています' })
+        } else {
+          Toast.show({ text: 'バッテリーが「制限なし」になっていません' })
+        }
       },
       /** URLをブラウザで開く */
       async openURL (url: string) {
@@ -211,7 +220,4 @@ v-dialog(
     }
   }
 
-  .top-android-15-or-higher {
-    height: calc(100vh - 40px - 16px)!important;
-  }
 </style>

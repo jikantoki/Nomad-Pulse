@@ -15,5 +15,7 @@ declare module 'vue' {
     MarkerCluster: typeof import('./components/MarkerCluster.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
+    TimelineExportDialog: typeof import('./components/TimelineExportDialog.vue')['default']
+    TimelineView: typeof import('./components/TimelineView.vue')['default']
   }
 }

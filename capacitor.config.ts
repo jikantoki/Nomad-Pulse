@@ -8,6 +8,10 @@ const config: CapacitorConfig = {
     StatusBar: {
       overlaysWebView: false,
     },
+    /** Android 15以上のバーとの重なりは MainActivity で WebView にマージンを付けて処理する */
+    SystemBars: {
+      insetsHandling: 'disable',
+    },
     BackgroundRunner: {
       label: 'xyz.enoki.nomadpulse.background',
       src: 'runners/background-runner.js',

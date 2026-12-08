@@ -1,7 +1,6 @@
 <template lang="pug">
 v-card(
   style="width: 100%; height: 100%;"
-  :class="settings.hidden.isAndroid15OrHigher ? 'top-android-15-or-higher' : ''"
   )
   v-card-actions
     p.ml-2(style="font-size: 1.3em") 外観
@@ -174,7 +173,4 @@ v-card(
     }
   }
 
-  .top-android-15-or-higher {
-    height: calc(100vh - 40px - 16px)!important;
-  }
 </style>

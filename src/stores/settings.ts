@@ -45,14 +45,9 @@ export const useSettingsStore = defineStore('settings', {
     developerOptions: {
       /** 開発者オプションが有効 */
       enabled: false,
-      /** ステータスバーのノッチの切り欠き */
-      statusBarNotch: 'default' as 'default' | 'true' | 'false',
     },
     /** 画面からは見えない設定 */
-    hidden: {
-      /** AndroidかつVer.15以上で自動true */
-      isAndroid15OrHigher: false,
-    },
+    hidden: {},
   }),
   persist: true,
 })

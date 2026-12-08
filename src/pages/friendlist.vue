@@ -1,7 +1,6 @@
 <template lang="pug">
 v-card(
   style="width: 100%; height: 100%;"
-  :class="settings.hidden.isAndroid15OrHigher ? 'top-android-15-or-higher' : ''"
   )
   v-card-actions
     p.ml-2(style="font-size: 1.3em") 友達リスト
@@ -191,7 +190,6 @@ v-dialog(
 
 <script lang="ts">
   import { App } from '@capacitor/app'
-  import { Device } from '@capacitor/device'
   import mixins from '@/mixins/mixins'
   import { useMyProfileStore } from '@/stores/myProfile'
   import { useSettingsStore } from '@/stores/settings'
@@ -226,14 +224,6 @@ v-dialog(
     },
     async mounted () {
       this.loading = true
-      /** ステータスバーがWebViewをオーバーレイしないように設定 */
-      const info = await Device.getInfo()
-      this.settings.hidden.isAndroid15OrHigher = info.platform === 'android' && Number(info.osVersion) >= 15 ? true : false
-
-      // 開発者オプション
-      if (this.settings.developerOptions.statusBarNotch !== 'default') {
-        this.settings.hidden.isAndroid15OrHigher = this.settings.developerOptions.statusBarNotch == 'true'
-      }
 
       // ここからページ固有のmounted処理
       const friendList = localStorage.getItem('friendList')
@@ -393,10 +383,6 @@ v-dialog(
         }
       }
   }
-}
-
-.top-android-15-or-higher {
-  height: calc(100vh - 40px - 16px)!important;
 }
 
 .detail-card-target {

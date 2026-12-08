@@ -1,17 +1,15 @@
 <template lang="pug">
 v-app
   common-splash-vue(v-show="splashScreen")
-  v-main(style="height: 100vh;")
-    .status-bar-padding(:class="settings.hidden.isAndroid15OrHigher ? 'android-15-or-higher' : ''")
-    router-view(:style="settings.hidden.isAndroid15OrHigher ? 'height: calc(100vh - 40px - 16px);' : ''")
-    .nav-bar-padding(:class="settings.hidden.isAndroid15OrHigher ? 'android-15-or-higher' : ''")
+  v-main(style="height: 100dvh;")
+    router-view
 </template>
 
 <script lang="ts">
   import { Capacitor } from '@capacitor/core'
-  import { Device } from '@capacitor/device'
   import { StatusBar, Style } from '@capacitor/status-bar'
   import commonSplashVue from './components/common/commonSplash.vue'
+  import { setSystemBarsStyle, watchNativeServiceConfig } from './js/nativeService'
   import mixins from './mixins/mixins'
   import { useMyProfileStore } from './stores/myProfile'
   import { useSettingsStore } from './stores/settings'
@@ -29,45 +27,19 @@ v-app
         settings: useSettingsStore(),
       }
     },
-    watch: {
-      settings: {
-        handler: async function () {
-          switch (this.settings.developerOptions.statusBarNotch) {
-            case 'default': {
-              /** ステータスバーがWebViewをオーバーレイしないように設定 */
-              const info = await Device.getInfo()
-              this.settings.hidden.isAndroid15OrHigher = info.platform === 'android' && Number(info.osVersion) >= 15 ? true : false
-              break
-            }
-            case 'true': {
-              this.settings.hidden.isAndroid15OrHigher = true
-              break
-            }
-            case 'false': {
-              this.settings.hidden.isAndroid15OrHigher = false
-              break
-            }
-          }
-        },
-        deep: true,
-        immediate: true,
-      },
-    },
     async mounted () {
+      /** ステータスバー・ナビゲーションバーの裏の色を、テーマ（画面の色）に合わせ続ける */
+      this.$watch(
+        () => [this.$vuetify.theme.current.colors.surface, this.$vuetify.theme.current.dark] as const,
+        ([color, dark]) => setSystemBarsStyle(String(color), Boolean(dark)),
+        { immediate: true },
+      )
+
       if (Capacitor.getPlatform() !== 'web') {
         StatusBar.setOverlaysWebView({
           overlay: false,
         })
       }
-      /** ステータスバーがWebViewをオーバーレイしないように設定 */
-      const info = await Device.getInfo()
-      this.settings.hidden.isAndroid15OrHigher = info.platform === 'android' && Number(info.osVersion) >= 15 ? true : false
-
-      // 開発者オプション
-      if (this.settings.developerOptions.statusBarNotch !== 'default') {
-        this.settings.hidden.isAndroid15OrHigher = this.settings.developerOptions.statusBarNotch == 'true'
-      }
-
       /** ログイン情報 */
       if (this.myProfile.$state.guest == false) {
         if (this.myProfile.lastGetLocationTime) {
@@ -90,6 +62,9 @@ v-app
       } else {
         this.myProfile.reset()
       }
+
+      /** タスクキル後・端末起動直後も位置情報を送れるよう、ログイン情報と共有設定をネイティブ側へ同期 */
+      watchNativeServiceConfig()
 
       // テーマに関する設定
       const themeOptions = localStorage.getItem('themeOptions')
@@ -133,15 +108,6 @@ v-app
 </script>
 
 <style lang="scss">
-.status-bar-padding.android-15-or-higher {
-  height: 40px;
-  width: 100vw;
-}
-.nav-bar-padding.android-15-or-higher {
-  height: 16px;
-  width: 100vw;
-}
-
 body {
   user-select: none;
 }
@@ -152,7 +118,7 @@ hr {
 }
 
 main {
-  height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 

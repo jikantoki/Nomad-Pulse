@@ -3,6 +3,7 @@ package xyz.enoki.nomadpulse;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import androidx.core.content.ContextCompat;
 
 public final class PermissionUtils {
@@ -43,5 +44,28 @@ public final class PermissionUtils {
 
         // At least one of FINE or COARSE location permission is required
         return hasFineLocation || hasCoarseLocation;
+    }
+
+    /**
+     * バックグラウンドで位置情報を使う権限（「常に許可」）があるか
+     * <p>
+     * 端末起動時やタスクキル後など、アプリが画面に出ていない状態から
+     * 位置情報のフォアグラウンドサービスを起動するために必要。
+     * Android 9以前にはこの権限がないため、通常の位置情報権限があれば true を返す。
+     * </p>
+     * @param context The context to check permissions with. Must not be null.
+     * @return true if background location access is allowed
+     */
+    public static boolean hasBackgroundLocationPermission(Context context) {
+        if (!hasLocationPermissions(context)) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return true;
+        }
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_BACKGROUND_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED;
     }
 }
