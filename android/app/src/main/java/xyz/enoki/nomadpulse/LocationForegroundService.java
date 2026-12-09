@@ -30,8 +30,11 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.Calendar;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -62,6 +65,31 @@ public class LocationForegroundService extends Service {
     private static final long MAX_LOCATION_AGE_MS = 30 * 60_000L;
     /** 精度比較で「より新しい」とみなす時間差 */
     private static final long SIGNIFICANT_TIME_DELTA_MS = 60_000L;
+    /** Vue側がこの時間以内に送信していれば、ネイティブ側は送信しない */
+    private static final long WEB_SENT_GRACE_MS = 20_000L;
+
+    /** Vue側が最後に送信に成功した時刻（elapsedRealtime） */
+    private static volatile long lastWebSentElapsed = 0;
+
+    /**
+     * Vue側が位置情報の送信に成功したことを記録する
+     * <p>
+     * アプリがバックグラウンドに回ると WebView のタイマーは間引かれたり止まったりするので、
+     * 「画面が生きているか」ではなく「Vue側が実際に送れているか」で、ネイティブ側が送るか決める。
+     * </p>
+     */
+    public static void markSentByWeb() {
+        lastWebSentElapsed = SystemClock.elapsedRealtime();
+        LocationForegroundService service = instance;
+        if (service != null) {
+            service.onLocationSent();
+        }
+    }
+
+    /** 動いているサービス（通知の更新用） */
+    private static volatile LocationForegroundService instance;
+    /** 通知に表示している最終送信時刻（分単位、同じなら通知を更新しない） */
+    private volatile String lastSentLabel = null;
 
     /** このプロセスでサービスが動いているか */
     private static volatile boolean running = false;
@@ -168,6 +196,7 @@ public class LocationForegroundService extends Service {
     public void onCreate() {
         super.onCreate();
         running = true;
+        instance = this;
         createNotificationChannel();
         sendExecutor = Executors.newSingleThreadExecutor();
         workerThread = new HandlerThread("NomadPulseLocation");
@@ -337,8 +366,9 @@ public class LocationForegroundService extends Service {
         if (System.currentTimeMillis() - location.getTime() > MAX_LOCATION_AGE_MS) {
             return;
         }
-        // アプリ（WebView）が生きている間は Vue 側が送信している
-        if (MainActivity.isAlive()) {
+        // Vue側が直近で送信できていれば、二重に送らない
+        // （バックグラウンドでWebViewが止まっている間や、タスクキル後・端末起動後はこちらが送る）
+        if (nowElapsed - lastWebSentElapsed < WEB_SENT_GRACE_MS) {
             return;
         }
         final NomadPulseConfig config = NomadPulseConfig.load(this);
@@ -413,6 +443,9 @@ public class LocationForegroundService extends Service {
             int code = conn.getResponseCode();
             String body = readBody(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
             Log.d(TAG, "位置情報を送信しました: " + code + " " + body);
+            if (code >= 200 && code < 300) {
+                onLocationSent();
+            }
         } catch (Exception e) {
             Log.e(TAG, "位置情報の送信に失敗しました", e);
         } finally {
@@ -457,6 +490,9 @@ public class LocationForegroundService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        if (instance == this) {
+            instance = null;
+        }
         stopLocationUpdates();
         if (workerHandler != null) {
             workerHandler.removeCallbacksAndMessages(null);
@@ -519,6 +555,26 @@ public class LocationForegroundService extends Service {
     // 通知
     // -----------------------------------------------------------------------
 
+    /**
+     * 送信に成功したら、通知に最終送信時刻を表示する（Vue側・ネイティブ側どちらの送信でも）
+     * 送れているかを、通知を見るだけで確認できるようにするため
+     */
+    private void onLocationSent() {
+        String label = new SimpleDateFormat("H:mm", Locale.JAPAN).format(new Date());
+        if (label.equals(lastSentLabel)) {
+            return;
+        }
+        lastSentLabel = label;
+        try {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.notify(NOTIFICATION_ID, buildNotification());
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "通知を更新できませんでした", e);
+        }
+    }
+
     private Notification buildNotification() {
         Intent notificationIntent = new Intent(this, MainActivity.class);
         PendingIntent pendingIntent = PendingIntent.getActivity(
@@ -529,7 +585,10 @@ public class LocationForegroundService extends Service {
         );
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("NomadPulse")
-            .setContentText("バックグラウンドで位置情報を取得しています")
+            .setContentText(lastSentLabel == null
+                ? "バックグラウンドで位置情報を取得しています"
+                : "位置情報を共有しています（最終送信 " + lastSentLabel + "）")
+            .setOnlyAlertOnce(true)
             .setSmallIcon(R.drawable.ic_location_status)
             .setContentIntent(pendingIntent)
             .setOngoing(true)

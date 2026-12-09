@@ -44,6 +44,13 @@ public class NomadPulseNativePlugin extends Plugin {
         super.handleOnDestroy();
     }
 
+    /** Vue側が位置情報の送信に成功したことをネイティブ側に伝える */
+    @PluginMethod
+    public void markSent(PluginCall call) {
+        LocationForegroundService.markSentByWeb();
+        call.resolve();
+    }
+
     /** 最後に取得した位置を返す { location?: {...} } */
     @PluginMethod
     public void getLastLocation(PluginCall call) {

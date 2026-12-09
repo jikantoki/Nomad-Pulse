@@ -44,6 +44,7 @@ interface NomadPulseNativePlugin {
   openBatteryOptimizationSettings: () => Promise<{ ignoring: boolean, opened: boolean }>
   setSystemBarsStyle: (options: { backgroundColor: string, dark: boolean }) => Promise<void>
   getLastLocation: () => Promise<{ location?: NativeLocation }>
+  markSent: () => Promise<void>
   addListener: (eventName: 'location', listener: (location: NativeLocation) => void) => Promise<PluginListenerHandle>
 }
 
@@ -179,6 +180,17 @@ export async function watchNativeLocation (callback: (location: NativeLocation) 
   return () => {
     handle?.remove()
   }
+}
+
+/**
+ * Vue側が位置情報の送信に成功したことをネイティブ側に伝える（Android専用）
+ * これが一定時間届かないと、ネイティブの位置情報サービスが代わりに送信する
+ */
+export function markLocationSentByWeb () {
+  if (!isAndroid()) {
+    return
+  }
+  NomadPulseNative.markSent().catch(() => {})
 }
 
 let watching = false

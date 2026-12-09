@@ -453,7 +453,7 @@ div(style="height: 100%; width: 100%")
   import TimelineView from '@/components/TimelineView.vue'
 
   import muniArray from '@/js/muni'
-  import { openBatteryOptimizationSettings, watchNativeLocation } from '@/js/nativeService'
+  import { markLocationSentByWeb, openBatteryOptimizationSettings, watchNativeLocation } from '@/js/nativeService'
   import { addTimelinePoint, normalizeTimeline, type TimelineEntry } from '@/js/timeline'
   // @ts-ignore
   import mixins from '@/mixins/mixins'
@@ -932,7 +932,7 @@ div(style="height: 100%; width: 100%")
           if (this.myProfile && !this.myProfile.guest) {
             /** 取得した情報をサーバーに送信 */
             try {
-              await CapacitorHttp.post({
+              const res = await CapacitorHttp.post({
                 url: 'https://api.nomadpulse.enoki.xyz/updateGeoLocation.php',
                 headers: {
                   'Content-Type': 'application/json',
@@ -947,6 +947,10 @@ div(style="height: 100%; width: 100%")
                   'apipassword': this.env.VUE_APP_API_ACCESSKEY,
                 },
               })
+              if (res.status >= 200 && res.status < 300) {
+                /** 送れたことをネイティブ側に伝える（届かなくなったらネイティブ側が代わりに送る） */
+                markLocationSentByWeb()
+              }
             } catch (error) {
               console.error(error)
               const res = await this.sendAjaxWithAuth(
@@ -961,6 +965,8 @@ div(style="height: 100%; width: 100%")
               )
               if (!res || !res.body) {
                 console.error('サーバー送信エラー', res)
+              } else {
+                markLocationSentByWeb()
               }
             }
           }
