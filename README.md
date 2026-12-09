@@ -4,7 +4,8 @@
 
 <img src="./public/icon.png" width="256px" alt="アイコン">
 
-[最新版APKダウンロード](https://raw.githubusercontent.com/jikantoki/Nomad-Pulse/refs/heads/main/nomad-pulse.apk)
+[最新版APKダウンロード](https://raw.githubusercontent.com/jikantoki/Nomad-Pulse/refs/heads/main/app-release.apk)
+[Google Playストア](https://play.google.com/store/apps/details?id=xyz.enoki.nomadpulse&hl=ja)
 
 ---
 
