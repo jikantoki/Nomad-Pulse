@@ -46,7 +46,7 @@ div(style="height: 100%; width: 100%")
           )
           div(
             style="display: flex; align-items: center; width: auto;"
-            :class="(diffSeconds(friend.friendProfile.lastGetLocationTime)) > 60 * 60 ? 'opacity05' : ''"
+            :class="(elapsedSeconds(friend.friendProfile.lastGetLocationTime)) > 60 * 60 ? 'opacity05' : ''"
             )
             img(
               loading="lazy"
@@ -166,7 +166,7 @@ div(style="height: 100%; width: 100%")
           p {{ diffLastGetTime(detailCardTarget.lastGetLocationTime) }}
         .info.pa-4(
           style="background-color: rgba(255, 255, 0, 0.3); border-radius: 16px;"
-          v-show="diffSeconds(detailCardTarget.lastGetLocationTime) > 60 * 60"
+          v-show="elapsedSeconds(detailCardTarget.lastGetLocationTime) > 60 * 60"
         )
           v-icon mdi-information-outline
           p この友達は圏外、電源オフ、または位置情報の共有を停止している可能性があります。
@@ -524,6 +524,11 @@ div(style="height: 100%; width: 100%")
         acceptDialog: false,
         /** setIntervalしたものをクリアする用 */
         updateLocationInterval: null as any,
+        /** 「◯分前」の表示を更新するための現在時刻（15秒ごとに更新） */
+        clockNow: Date.now(),
+        clockInterval: null as any,
+        /** 詳細カードの住所を取得した地点（同じ地点なら住所を取り直さない） */
+        detailCardTargetAddressKey: null as string | null,
         /** Androidのネイティブ位置情報の受信を止める関数 */
         stopNativeLocation: null as null | (() => void),
         /** 友達リスト */
@@ -545,10 +550,20 @@ div(style="height: 100%; width: 100%")
           if (!newProfile || !newProfile.location) {
             this.detailCardTargetAddress = null
             this.detailCardTargetDistance = null
+            this.detailCardTargetAddressKey = null
             return
           } else {
             const latlng = newProfile.location
-            this.detailCardTargetAddress = await this.getAddress(latlng[0], latlng[1])
+            // 住所は外部APIなので、同じ人・ほぼ同じ地点（約10m）なら取り直さない
+            const addressKey = `${newProfile.userId}:${Number(latlng[0]).toFixed(4)},${Number(latlng[1]).toFixed(4)}`
+            if (addressKey !== this.detailCardTargetAddressKey) {
+              this.detailCardTargetAddressKey = addressKey
+              const address = await this.getAddress(latlng[0], latlng[1])
+              // 取得中に別の人・別の地点に切り替わっていたら反映しない
+              if (this.detailCardTargetAddressKey === addressKey) {
+                this.detailCardTargetAddress = address
+              }
+            }
             if (this.myLocation[0] && this.myLocation[1]) {
               const meters = this.calcDistance(
                 [this.myLocation[0], this.myLocation[1]],
@@ -829,11 +844,16 @@ div(style="height: 100%; width: 100%")
       this.updateLocationInterval = setInterval(
         async () => this.updateLocation(),
         10_000)
+      /** 「◯分前」の表示を時間の経過に合わせて更新する */
+      this.clockInterval = setInterval(() => {
+        this.clockNow = Date.now()
+      }, 15_000)
     },
     unmounted () {
       App.removeAllListeners()
       this.stopNativeLocation?.()
       clearInterval(this.updateLocationInterval)
+      clearInterval(this.clockInterval)
       /** 未保存のタイムラインを書き出す */
       this.saveTimeline()
     },
@@ -1055,13 +1075,27 @@ div(style="height: 100%; width: 100%")
         const diff = (now.getTime() - date.getTime()) / 1000
         return diff
       },
+      /**
+       * 画面表示用の経過秒数
+       * clockNow を使うので、時間が経つと「◯分前」などの表示も自動で更新される
+       */
+      elapsedSeconds (date: Date | string | number | null | undefined) {
+        if (!date) {
+          return 999_999
+        }
+        const time = new Date(date).getTime()
+        if (Number.isNaN(time)) {
+          return 999_999
+        }
+        return (Math.max(this.clockNow, Date.now()) - time) / 1000
+      },
       /** 現在時刻と位置情報を最後に取得した時間を比較 */
-      diffLastGetTime (date: Date | null | undefined) {
+      diffLastGetTime (date: Date | string | number | null | undefined) {
         if (!date) {
           return ''
         }
         /** 差分秒 */
-        const diff = this.diffSeconds(date)
+        const diff = this.elapsedSeconds(date)
         if (diff < 30) {
           return 'たった今'
         } else if (diff < 60) {
@@ -1152,6 +1186,18 @@ div(style="height: 100%; width: 100%")
           }
           this.friendList = friendList
           localStorage.setItem('locationList', JSON.stringify(friendList))
+
+          /**
+           * 詳細カードで友達を表示中なら、新しく取得したデータに差し替える
+           * （古いオブジェクトを持ったままだと、最終更新時刻・バッテリー・住所が更新されない）
+           */
+          const target: any = this.detailCardTarget
+          if (target && target !== this.myProfile) {
+            const updated = friendList.find((f: any) => f.friendProfile.userId === target.userId)
+            if (updated) {
+              this.detailCardTarget = updated.friendProfile
+            }
+          }
         }
       },
       /**
