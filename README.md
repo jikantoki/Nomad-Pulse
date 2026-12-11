@@ -230,9 +230,14 @@ cd android && ./gradlew assembleDebug
 | クラス | 役割 |
 | --- | --- |
 | `LocationForegroundService` | 位置情報の継続取得・永続通知の表示 |
+| `TimelinePointQueue` | アプリが止まっている間の位置をタイムライン用に溜めるキュー |
 | `ServiceRestartReceiver` | タスクキル・デバイス再起動時のサービス自動再起動 |
 | `MainActivity` | アプリ起動時のサービス開始・権限リクエスト |
 | `PermissionUtils` | 位置情報権限チェックのユーティリティ |
+
+### タイムラインの記録
+
+タイムライン（滞在・移動の記録）本体はVue側の `timeline.json` で管理します。アプリがバックグラウンドで止まっている間はWebViewのタイマーが動かないため、その間の位置はネイティブ側の `TimelinePointQueue`（`timeline-points.csv`）に時刻付きで溜めておき、Vue側が起動時・復帰時・タイムライン表示時に元の時刻のまま取り込んでから消します。記録は位置情報共有の設定（一時停止・時間制限・場所制限）とは無関係に行われます。精度が250mより悪い位置は、滞在・移動の判定を誤らせるため溜めません。
 
 ### 再起動メカニズム
 

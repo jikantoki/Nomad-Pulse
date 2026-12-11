@@ -176,6 +176,12 @@ let outsideCount = 0
 export function addTimelinePoint (entries: TimelineEntry[], lat: number, lng: number, now = Date.now()): boolean {
   const last = entries.at(-1)
 
+  // すでに記録済みの時刻以前の点は取り込まない
+  // （ネイティブ側に溜まった点を二重に取り込んだときや、古い位置が遅れて届いたとき用）
+  if (last && now <= last.end) {
+    return false
+  }
+
   // 初回
   if (!last) {
     entries.push(newStay(lat, lng, now, now))

@@ -453,7 +453,7 @@ div(style="height: 100%; width: 100%")
   import TimelineView from '@/components/TimelineView.vue'
 
   import muniArray from '@/js/muni'
-  import { markLocationSentByWeb, openBatteryOptimizationSettings, watchNativeLocation } from '@/js/nativeService'
+  import { clearNativeTimelinePoints, fetchNativeTimelinePoints, markLocationSentByWeb, openBatteryOptimizationSettings, watchNativeLocation } from '@/js/nativeService'
   import { addTimelinePoint, normalizeTimeline, type TimelineEntry } from '@/js/timeline'
   // @ts-ignore
   import mixins from '@/mixins/mixins'
@@ -539,6 +539,10 @@ div(style="height: 100%; width: 100%")
         timelineData: [] as TimelineEntry[],
         /** タイムラインを最後にファイルへ保存した時刻 */
         timelineSavedAt: 0,
+        /** ネイティブ側に溜まった位置を取り込み中かどうか */
+        timelineImporting: false,
+        /** ネイティブ側に溜まった位置を最後に取り込んだ時刻 */
+        timelineImportedAt: 0,
         /** タイムラインのエクスポートダイアログ */
         timelineExportDialog: false,
       }
@@ -580,6 +584,15 @@ div(style="height: 100%; width: 100%")
         },
         deep: true,
         immediate: true,
+      },
+      /** タイムラインを開くときは、ネイティブ側に溜まった分を取り込んでから表示する */
+      timelineMode: {
+        handler: async function (open: boolean) {
+          if (open) {
+            this.timelineImportedAt = 0
+            await this.importNativeTimelinePoints()
+          }
+        },
       },
       /** ようこそ画面の表示状態を保存 */
       optionsDialog: {
@@ -708,6 +721,12 @@ div(style="height: 100%; width: 100%")
 
       /** ローカルに保存したタイムラインデータを読み込む */
       await this.loadTimeline()
+      /**
+       * アプリが止まっている間にネイティブ側へ溜まった位置を取り込む
+       * 現在地の記録（下の5秒タイマー）が先に進んでしまうと、溜まった分の
+       * 時刻が記録済み範囲に入って取り込めなくなるので、タイマー開始前に行う
+       */
+      await this.importNativeTimelinePoints()
 
       // Webの場合は従来のAPIで位置情報追跡
       if (Capacitor.getPlatform() === 'web') {
@@ -766,7 +785,12 @@ div(style="height: 100%; width: 100%")
       }
 
       // 5秒に一回、位置情報に関わらずサーバーにリクエストを送る
-      setInterval(() => {
+      setInterval(async () => {
+        /**
+         * バックグラウンドから戻った直後は、現在地を記録する前に
+         * ネイティブ側に溜まった分を取り込む（時刻の順序を守るため）
+         */
+        await this.importNativeTimelinePoints()
         if (this.lastGetLocation[0] && this.lastGetLocation[1]) {
           this.watchPosition({
             coords: {
@@ -898,6 +922,44 @@ div(style="height: 100%; width: 100%")
           await this.saveTimeline()
         }
       },
+      /** 位置をタイムラインに記録する（滞在・移動の判定は src/js/timeline.ts） */
+      async recordTimelinePoint (lat: number, lng: number, time = Date.now()) {
+        const changed = addTimelinePoint(this.timelineData, lat, lng, time)
+        // 行が増減したときはすぐ、それ以外は30秒に1回だけ保存する
+        if (changed || Date.now() - this.timelineSavedAt > 30_000) {
+          await this.saveTimeline()
+        }
+      },
+      /**
+       * アプリが止まっている間にネイティブ側へ溜まった位置を、
+       * 元の時刻のままタイムラインに取り込む（Android専用、それ以外は何もしない）
+       */
+      async importNativeTimelinePoints () {
+        if (this.timelineImporting || Date.now() - this.timelineImportedAt < 15_000) {
+          return
+        }
+        this.timelineImporting = true
+        try {
+          const points = await fetchNativeTimelinePoints()
+          this.timelineImportedAt = Date.now()
+          if (points.length === 0) {
+            return
+          }
+          points.sort((a, b) => a.time - b.time)
+          for (const point of points) {
+            if (Number.isFinite(point.latitude) && Number.isFinite(point.longitude) && Number.isFinite(point.time)) {
+              addTimelinePoint(this.timelineData, point.latitude, point.longitude, point.time)
+            }
+          }
+          await this.saveTimeline()
+          // 保存できてから、取り込んだ分だけネイティブ側のキューから消す
+          await clearNativeTimelinePoints(points.at(-1)!.time)
+        } catch (error) {
+          console.error('ネイティブ側のタイムライン取り込みに失敗しました', error)
+        } finally {
+          this.timelineImporting = false
+        }
+      },
       /** 位置情報監視のコールバック */
       async watchPosition (position: {
         coords: {
@@ -942,6 +1004,13 @@ div(style="height: 100%; width: 100%")
             }
           }
           this.chargeingNow = info.isCharging
+
+          /**
+           * タイムラインに記録する
+           * 自分の記録なので、位置情報共有を止めている間も記録は続ける
+           * （共有の判定より前に置くこと）
+           */
+          await this.recordTimelinePoint(lat, lng)
 
           // 位置情報共有の判定を行う
           if (!this.shouldShareLocation(lat, lng)) {
@@ -989,13 +1058,6 @@ div(style="height: 100%; width: 100%")
                 markLocationSentByWeb()
               }
             }
-          }
-
-          /** タイムラインに記録（滞在・移動の判定は src/js/timeline.ts） */
-          const changed = addTimelinePoint(this.timelineData, lat, lng)
-          // 行が増減したときはすぐ、それ以外は30秒に1回だけ保存する
-          if (changed || Date.now() - this.timelineSavedAt > 30_000) {
-            await this.saveTimeline()
           }
         }
 

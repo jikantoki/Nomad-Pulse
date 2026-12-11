@@ -15,6 +15,7 @@ import android.view.Window;
 import androidx.activity.result.ActivityResult;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -60,6 +61,37 @@ public class NomadPulseNativePlugin extends Plugin {
             ret.put("location", toJs(location));
         }
         call.resolve(ret);
+    }
+
+    /**
+     * ネイティブ側に溜まったタイムライン用の位置を古い順に返す
+     * { points: [{ latitude, longitude, time }] }
+     * <p>
+     * ここでは消さない。Vue側がタイムラインに取り込んで保存できたら、
+     * {@link #clearTimelinePoints} で取り込んだ分だけ消す。
+     * </p>
+     */
+    @PluginMethod
+    public void getTimelinePoints(PluginCall call) {
+        JSArray points = new JSArray();
+        for (TimelinePointQueue.Point point : TimelinePointQueue.peek(getContext())) {
+            JSObject obj = new JSObject();
+            obj.put("latitude", point.lat);
+            obj.put("longitude", point.lng);
+            obj.put("time", point.time);
+            points.put(obj);
+        }
+        JSObject ret = new JSObject();
+        ret.put("points", points);
+        call.resolve(ret);
+    }
+
+    /** 指定時刻（upTo）までのタイムライン用の位置を取り込み済みとして消す */
+    @PluginMethod
+    public void clearTimelinePoints(PluginCall call) {
+        Long upTo = call.getLong("upTo", 0L);
+        TimelinePointQueue.clearUpTo(getContext(), upTo == null ? 0L : upTo);
+        call.resolve();
     }
 
     private static JSObject toJs(Location location) {

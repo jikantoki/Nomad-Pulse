@@ -67,6 +67,7 @@ v-dialog(
 <script lang="ts">
   import { Directory, Filesystem } from '@capacitor/filesystem'
   import TimelineExportDialog from '@/components/TimelineExportDialog.vue'
+  import { clearNativeTimelinePoints } from '@/js/nativeService'
   import { useMyProfileStore } from '@/stores/myProfile'
   import { useSettingsStore } from '@/stores/settings'
 
@@ -85,12 +86,14 @@ v-dialog(
     async mounted () {},
     methods: {
       /** タイムラインデータの削除 */
-      deleteTimelineData () {
+      async deleteTimelineData () {
         this.timelineDeleteDialog = false
-        Filesystem.deleteFile({
+        await Filesystem.deleteFile({
           path: 'timeline.json',
           directory: Directory.Data,
-        })
+        }).catch(() => {})
+        // ネイティブ側に溜まった分も消さないと、次回取り込みで復活してしまう
+        await clearNativeTimelinePoints(Date.now())
         this.timelineDeletedDialog = true
       },
     },

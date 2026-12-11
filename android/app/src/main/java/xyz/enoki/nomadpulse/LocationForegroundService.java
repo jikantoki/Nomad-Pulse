@@ -306,6 +306,8 @@ public class LocationForegroundService extends Service {
             bestLocation = location;
         }
         lastLocation = bestLocation;
+        // タイムライン用に溜めておく（Vue側が止まっている間の記録。共有設定とは無関係）
+        TimelinePointQueue.record(this, bestLocation);
         LocationUpdateListener listener = locationUpdateListener;
         if (listener != null && bestLocation != null) {
             try {

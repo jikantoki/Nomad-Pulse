@@ -19,6 +19,14 @@ export interface NativeLocation {
   provider: string
 }
 
+/** ネイティブ側に溜まったタイムライン用の位置（アプリが止まっている間の記録） */
+export interface NativeTimelinePoint {
+  latitude: number
+  longitude: number
+  /** 取得時刻（ms） */
+  time: number
+}
+
 interface NomadPulseNativePlugin {
   syncConfig: (options: {
     guest: boolean
@@ -44,6 +52,8 @@ interface NomadPulseNativePlugin {
   openBatteryOptimizationSettings: () => Promise<{ ignoring: boolean, opened: boolean }>
   setSystemBarsStyle: (options: { backgroundColor: string, dark: boolean }) => Promise<void>
   getLastLocation: () => Promise<{ location?: NativeLocation }>
+  getTimelinePoints: () => Promise<{ points: NativeTimelinePoint[] }>
+  clearTimelinePoints: (options: { upTo: number }) => Promise<void>
   markSent: () => Promise<void>
   addListener: (eventName: 'location', listener: (location: NativeLocation) => void) => Promise<PluginListenerHandle>
 }
@@ -179,6 +189,35 @@ export async function watchNativeLocation (callback: (location: NativeLocation) 
   }
   return () => {
     handle?.remove()
+  }
+}
+
+/**
+ * ネイティブ側に溜まったタイムライン用の位置を古い順に受け取る（Android専用）
+ * ここでは消えないので、取り込んで保存できたら clearNativeTimelinePoints で消すこと
+ */
+export async function fetchNativeTimelinePoints (): Promise<NativeTimelinePoint[]> {
+  if (!isAndroid()) {
+    return []
+  }
+  try {
+    const result = await NomadPulseNative.getTimelinePoints()
+    return Array.isArray(result.points) ? result.points : []
+  } catch (error) {
+    console.error('fetchNativeTimelinePoints failed', error)
+    return []
+  }
+}
+
+/** 指定時刻までの、ネイティブ側に溜まったタイムライン用の位置を消す（Android専用） */
+export async function clearNativeTimelinePoints (upTo: number) {
+  if (!isAndroid()) {
+    return
+  }
+  try {
+    await NomadPulseNative.clearTimelinePoints({ upTo })
+  } catch (error) {
+    console.error('clearNativeTimelinePoints failed', error)
   }
 }
 
