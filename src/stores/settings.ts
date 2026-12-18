@@ -45,6 +45,12 @@ export const useSettingsStore = defineStore('settings', {
     developerOptions: {
       /** 開発者オプションが有効 */
       enabled: false,
+      /**
+       * 位置情報の取得方法
+       * smart: 適応間隔・変化駆動送信・他アプリの測位への相乗り（省電力、既定）
+       * legacy: 従来どおり毎回新規取得して送信
+       */
+      locationMode: 'smart' as 'smart' | 'legacy',
     },
     /** 画面からは見えない設定 */
     hidden: {},

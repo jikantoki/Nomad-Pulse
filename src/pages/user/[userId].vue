@@ -66,7 +66,7 @@
       .id.text-h7(v-else) @unknown
     .message.mx-2.mb-4
       .message-content(v-if="loading") データ取得中…
-      .message-content(v-else-if="userData && userData.status != 'ng'" v-html="userData.message ? userData.message : 'ステータスメッセージが設定されていません'")
+      .message-content(v-else-if="userData && userData.status != 'ng'" style="white-space: pre-line;") {{ userData.message ? userData.message : 'ステータスメッセージが設定されていません' }}
       .message-content(v-else) ユーザーが存在しません
     //-.createdat.mx-2(v-show="!loading")
       p(
@@ -247,6 +247,7 @@ v-dialog(v-model="followDialogMessage")
         followDialogMessage: null as string | null,
         /** ユーザー情報取得中フラグ */
         loading: false,
+        backButtonHandle: null as any,
         /** 友達申請の状態 */
         friendStatus: null as string | null,
         /** QRコード生成中フラグ */
@@ -334,7 +335,7 @@ v-dialog(v-model="followDialogMessage")
         this.isInvalid = true
       }
 
-      App.addListener('backButton', () => {
+      this.backButtonHandle = App.addListener('backButton', () => {
         if (this.shareMyLinkDialog) {
           this.shareMyLinkDialog = false
         } else {
@@ -345,7 +346,7 @@ v-dialog(v-model="followDialogMessage")
       this.loading = false
     },
     unmounted () {
-      App.removeAllListeners()
+      this.backButtonHandle?.then((handle: any) => handle.remove())
     },
     methods: {
       /** 友達申請 */

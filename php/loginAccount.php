@@ -19,6 +19,8 @@ if (
 }
 
 $id = $_SERVER['HTTP_ID'];
+enforceRateLimit('login:id:' . $id, 10, 10 * 60);
+enforceRateLimit('login:ip:' . clientIp(), 30, 10 * 60);
 $password = $_SERVER['HTTP_PASSWORD'];
 $otp = $_SERVER['HTTP_TOKEN'];
 $token = createUserToken($id, $password, $otp);
@@ -36,7 +38,6 @@ if ($token) {
   <br>
   <p>もし身に覚えがない場合は、今すぐパスワードを変更してください。</p>
   ");
-  SQLupdate('user_secret_list', 'otp', null, 'secretId', $secretId);
 } else {
   echo json_encode([
     'status' => 'ng',

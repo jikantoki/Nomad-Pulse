@@ -25,6 +25,8 @@ public final class NomadPulseConfig {
     public final String apiPassword;
     public final String apiUrl;
 
+    /** スマートな位置情報取得（適応間隔・変化駆動・相乗り）を使うか。既定はスマート */
+    public final boolean smartLocation;
     /** 共有の一時停止 */
     public final boolean pause;
     /** 時間制限 */
@@ -48,6 +50,7 @@ public final class NomadPulseConfig {
         apiPassword = p.getString("apiPassword", "");
         apiUrl = p.getString("apiUrl", DEFAULT_API_URL);
 
+        smartLocation = p.getBoolean("smartLocation", true);
         pause = p.getBoolean("pause", false);
         shareTimeEnabled = p.getBoolean("shareTimeEnabled", false);
         shareTimeStartHour = p.getInt("shareTimeStartHour", 0);

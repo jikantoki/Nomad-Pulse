@@ -224,6 +224,28 @@ export default defineComponent({
       }
     },
     /**
+     * getMyFriendList の応答を友達／承認待ち／申請中に分類する
+     * （friendlist.vue と同じ整形を一箇所にまとめる）
+     */
+    classifyFriendList (allFriendList: any[]) {
+      const friendList: any[] = []
+      const acceptList: any[] = []
+      const requestList: any[] = []
+      for (const friend of allFriendList ?? []) {
+        friend.friendProfile.userId = friend.friendRealId
+        if (friend.status == 'request') {
+          if (friend.isRequestFromMe) {
+            requestList.push(friend.friendProfile)
+          } else {
+            acceptList.push(friend.friendProfile)
+          }
+        } else if (friend.status == 'friend') {
+          friendList.push(friend.friendProfile)
+        }
+      }
+      return { friendList, acceptList, requestList }
+    },
+    /**
      * 省略された言語名を展開
      * @param {string} locale 言語名
      * @returns string

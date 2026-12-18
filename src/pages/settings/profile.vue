@@ -129,17 +129,18 @@ v-dialog(
       return {
         myProfile: useMyProfileStore(),
         cancelDialog: false,
+        backButtonHandle: null as any,
         saveDialog: false,
         settings: useSettingsStore(),
       }
     },
     async mounted () {
-      App.addListener('backButton', () => {
+      this.backButtonHandle = App.addListener('backButton', () => {
         this.cancelDialog = this.cancelDialog ? false : true
       })
     },
     unmounted () {
-      App.removeAllListeners()
+      this.backButtonHandle?.then((handle: any) => handle.remove())
     },
     methods: {
       /** 変更したプロフィールの保存 */
@@ -163,11 +164,11 @@ v-dialog(
             coverImgUrl = res.body.coverImgUrl
           }
 
-          /** iconとcoverImgはURLを格納する */
+          /** iconとcoverImgはURLを格納する（返ってこなかった項目は今の値を残す） */
           this.myProfile = {
             ...this.myProfile,
-            icon: iconUrl,
-            coverImg: coverImgUrl,
+            icon: iconUrl ?? this.myProfile.icon,
+            coverImg: coverImgUrl ?? this.myProfile.coverImg,
           }
           const textProfile = JSON.stringify(this.myProfile)
           localStorage.setItem('profile', textProfile)

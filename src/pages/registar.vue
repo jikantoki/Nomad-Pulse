@@ -78,6 +78,18 @@
         @keydown.enter="agreement = true;$refs.formRegistar.$el.focus();"
         :rules="[rules.required]"
         )
+      v-text-field(
+        v-if="page === 0"
+        v-model="inviteCode"
+        name="inviteCode"
+        label="招待コード（任意）"
+        prepend-inner-icon="mdi-ticket-outline"
+        type="text"
+        maxlength="8"
+        counter="8"
+        hint="入力すると1,000コイン貰えます（登録から1ヶ月以内なら後からでも入力できます）"
+        clearable
+        )
       v-checkbox(
         v-if="page === 0"
         v-model="agreement"
@@ -116,6 +128,7 @@
         showPassword: false,
         showConfirmPassword: false,
         agreement: false,
+        inviteCode: '',
         errorMessage: '',
         page: 0,
         rules: {
@@ -171,8 +184,8 @@
           this.errorMessage = 'メールアドレスが正しくありません'
           return false
         }
-        if (this.password !== this.confirmPassword || this.password.length < 3) {
-          this.errorMessage = 'パスワードが正しくありません'
+        if (this.password !== this.confirmPassword || this.password.length < 8) {
+          this.errorMessage = 'パスワードは8文字以上にしてください'
           return false
         }
         if (!this.agreement) {
@@ -184,10 +197,13 @@
           username: this.userName,
           password: this.password,
           mailaddress: this.mailAddress,
+          invitecode: this.inviteCode.trim().toUpperCase(),
         })
           .then(e => {
             if (e.body.status === 'ok') {
               this.page = 1
+            } else if (e.body.errCode === 4105) {
+              this.errorMessage = 'その招待コードは存在しません（空欄にすれば招待コードなしで登録できます）'
             } else {
               this.errorMessage = '既に存在するアカウントです'
             }

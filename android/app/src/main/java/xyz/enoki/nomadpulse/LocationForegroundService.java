@@ -10,6 +10,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -52,21 +56,73 @@ public class LocationForegroundService extends Service {
     private static final int NOTIFICATION_ID = 1;
     static final String ACTION_RESTART_SERVICE = "xyz.enoki.nomadpulse.ACTION_RESTART_SERVICE";
 
-    /** GPSの更新間隔と最小移動距離 */
-    private static final long GPS_MIN_TIME_MS = 10_000L;
-    private static final float GPS_MIN_DISTANCE_M = 5f;
-    /** ネットワーク位置の更新間隔（止まっていても定期的に届くよう距離0） */
-    private static final long NETWORK_MIN_TIME_MS = 30_000L;
+    // -----------------------------------------------------------------------
+    // 省電力のための適応間隔（P1）と変化駆動送信（P2）
+    // 移動中は従来どおり細かく取得し、静止が続いたら取得も送信も大幅に間引く。
+    // 静止からの再開は、加速度センサー（権限不要）と定期位置確認の二重構えで拾う。
+    // -----------------------------------------------------------------------
+
+    /** 移動中のGPS更新間隔と最小移動距離 */
+    private static final long MOVING_GPS_MIN_TIME_MS = 10_000L;
+    private static final float MOVING_GPS_MIN_DISTANCE_M = 5f;
+    /** 移動中のネットワーク位置の更新間隔（止まっていても定期的に届くよう距離0） */
+    private static final long MOVING_NETWORK_MIN_TIME_MS = 30_000L;
+    /** 静止中のGPS／ネットワーク位置の更新間隔（移動再開の定期確認を兼ねる） */
+    private static final long STATIONARY_MIN_TIME_MS = 5 * 60_000L;
+    private static final float STATIONARY_GPS_MIN_DISTANCE_M = 25f;
+    /** この半径の中に留まり続けたら静止候補（精度が悪い時は半径を広げる） */
+    private static final float STATIONARY_RADIUS_M = 25f;
+    /** 静止と確定するまでの時間 */
+    private static final long STATIONARY_CONFIRM_MS = 3 * 60_000L;
+    /** 静止のアンカーからこの距離以上離れたら移動再開とみなす */
+    private static final float RESUME_DISTANCE_M = 50f;
+    /** この速度以上で動いていたら静止候補をリセットする（m/s） */
+    private static final float MOVING_SPEED_MPS = 2f;
+    /** 加速度センサーのサンプリング間隔と配信バッチの最大遅延（マイクロ秒） */
+    private static final int ACCEL_SAMPLING_PERIOD_US = 1_000_000;
+    private static final int ACCEL_MAX_REPORT_LATENCY_US = 10_000_000;
+    /** 重力を引いた加速度がこれを超えたら「揺れている」サンプルと数える（m/s^2） */
+    private static final double ACCEL_MOTION_THRESHOLD = 1.2;
+    /** 揺れサンプルがこの回数・この時間幅で続いたら移動再開とみなす */
+    private static final int ACCEL_MOTION_SAMPLES = 4;
+    private static final long ACCEL_MOTION_WINDOW_MS = 10_000L;
+
+    // -----------------------------------------------------------------------
+    // 他アプリの測位への相乗り（パッシブ位置）
+    // PASSIVE_PROVIDER は自分では測位を起動せず、他アプリやサービスが測位した
+    // 時だけ位置を受け取る。60秒以内・精度50m以内の記録が来ている間は
+    // 自前GPSの登録を解除し、来なくなったら自前測位に戻る。
+    // -----------------------------------------------------------------------
+
+    /** パッシブ位置の配信間隔（他アプリが1Hzで測位していても間引く） */
+    private static final long PASSIVE_MIN_TIME_MS = 10_000L;
+    /** 最後のパッシブ記録がこの時間以内なら相乗りを続ける */
+    private static final long PASSIVE_FRESH_MS = 60_000L;
+    /** 相乗りに使える精度の上限 */
+    private static final float PASSIVE_MAX_ACCURACY_M = 50f;
+    /** 移動中に相乗りへ入る時の鮮度上限（速度が分かる場合は移動量で判定する） */
+    private static final long PASSIVE_MOVING_MAX_AGE_MS = 15_000L;
+    /** 相乗り中も残すネットワーク位置の間隔（移動中。相乗りが途切れた時の受け皿） */
+    private static final long PASSIVE_NETWORK_MIN_TIME_MS = 60_000L;
+
     /** 送信の最短間隔 */
     private static final long MIN_SEND_INTERVAL_MS = 10_000L;
+    /** 前回送信位置からこの距離以上動いたら送信する（変化駆動送信） */
+    private static final float SEND_DISTANCE_M = 25f;
     /** 移動がなくてもこの間隔で最後の位置を再送する（最終取得時刻を更新するため） */
-    private static final long HEARTBEAT_INTERVAL_MS = 30_000L;
+    private static final long MOVING_HEARTBEAT_INTERVAL_MS = 60_000L;
+    private static final long STATIONARY_HEARTBEAT_INTERVAL_MS = 5 * 60_000L;
+    /** heartbeat判定のチェック間隔（CPUを起こすものではなく、起きた時に確認するだけ） */
+    private static final long HEARTBEAT_CHECK_MS = 30_000L;
     /** これより古い位置情報は送信しない */
     private static final long MAX_LOCATION_AGE_MS = 30 * 60_000L;
     /** 精度比較で「より新しい」とみなす時間差 */
     private static final long SIGNIFICANT_TIME_DELTA_MS = 60_000L;
-    /** Vue側がこの時間以内に送信していれば、ネイティブ側は送信しない */
-    private static final long WEB_SENT_GRACE_MS = 20_000L;
+    /**
+     * Vue側がこの時間以内に送信していれば、ネイティブ側は送信しない
+     * （Vue側は地図表示中に30秒間隔で送受信をまとめて行うので、それより長く取る）
+     */
+    private static final long WEB_SENT_GRACE_MS = 45_000L;
 
     /** Vue側が最後に送信に成功した時刻（elapsedRealtime） */
     private static volatile long lastWebSentElapsed = 0;
@@ -83,6 +139,14 @@ public class LocationForegroundService extends Service {
         LocationForegroundService service = instance;
         if (service != null) {
             service.onLocationSent();
+        }
+    }
+
+    /** 設定が同期されたら、取得モードの切替を反映する */
+    public static void onConfigChanged() {
+        LocationForegroundService service = instance;
+        if (service != null && service.workerHandler != null) {
+            service.workerHandler.post(service::applyConfigChange);
         }
     }
 
@@ -121,14 +185,35 @@ public class LocationForegroundService extends Service {
     /** 前面化に失敗して終了した場合は再起動を予約しない（再起動ループ防止） */
     private boolean stoppedByFailure = false;
 
+    private SensorManager sensorManager;
+    private Sensor accelerometer;
+    private boolean accelerometerStarted = false;
+
     // 以下は workerThread 上でのみ読み書きする
     private Location bestLocation;
     private long lastSentElapsed = 0;
+    /** 最後に送信を試みた位置（変化駆動送信の比較対象） */
+    private Location lastSentLocation;
+    /** 静止モードかどうか（取得間隔とheartbeat間隔が変わる） */
+    private boolean stationary = false;
+    /** 静止判定のアンカー位置と、そこに留まり始めた時刻（elapsedRealtime） */
+    private Location stationaryAnchor;
+    private long stationaryAnchorSinceElapsed = 0;
+    /** 加速度の揺れサンプルの数と、最初の揺れの時刻（elapsedRealtime） */
+    private int accelMotionCount = 0;
+    private long accelMotionFirstElapsed = 0;
+    /** 他アプリの測位に相乗り中かどうか（自前GPSの登録を解除している） */
+    private boolean passiveMode = false;
+    /** 最後に使えたパッシブ記録の測位時刻（elapsedRealtime） */
+    private long lastPassiveElapsed = 0;
+    private boolean passiveUpdatesStarted = false;
+    /** スマートな位置情報取得（適応間隔・変化駆動・相乗り）を使うか。開発者オプションで切替 */
+    private volatile boolean smartLocation = true;
 
     private final LocationListener locationListener = new LocationListener() {
         @Override
         public void onLocationChanged(@NonNull Location location) {
-            handleNewLocation(location);
+            handleNewLocation(location, false);
         }
 
         // Android 10以前ではデフォルト実装がなく、呼ばれるとクラッシュするため明示的に実装する
@@ -142,16 +227,68 @@ public class LocationForegroundService extends Service {
         public void onProviderDisabled(@NonNull String provider) {}
     };
 
+    /** 他アプリの測位に相乗るためのリスナー（自分では測位を起動しない） */
+    private final LocationListener passiveListener = new LocationListener() {
+        @Override
+        public void onLocationChanged(@NonNull Location location) {
+            handleNewLocation(location, true);
+        }
+
+        @Override
+        public void onStatusChanged(String provider, int status, Bundle extras) {}
+
+        @Override
+        public void onProviderEnabled(@NonNull String provider) {}
+
+        @Override
+        public void onProviderDisabled(@NonNull String provider) {}
+    };
+
     private final Runnable heartbeat = new Runnable() {
         @Override
         public void run() {
-            if (SystemClock.elapsedRealtime() - lastSentElapsed >= HEARTBEAT_INTERVAL_MS) {
-                maybeSend();
-            }
+            expirePassiveModeIfStale();
+            maybeSend();
             if (workerHandler != null) {
-                workerHandler.postDelayed(this, HEARTBEAT_INTERVAL_MS);
+                workerHandler.postDelayed(this, HEARTBEAT_CHECK_MS);
             }
         }
+    };
+
+    /**
+     * 静止中だけ登録する加速度センサー。
+     * 生の加速度は権限不要で、位置情報フォアグラウンドサービスの中なら
+     * バックグラウンドでもイベントを受け取れる。
+     * 深いスリープからCPUを起こす保証はないので、移動再開の検知は
+     * 静止中の定期位置確認（5分間隔）と二重構えにする。
+     */
+    private final SensorEventListener accelerometerListener = new SensorEventListener() {
+        @Override
+        public void onSensorChanged(SensorEvent event) {
+            double magnitude = Math.sqrt(
+                event.values[0] * event.values[0]
+                    + event.values[1] * event.values[1]
+                    + event.values[2] * event.values[2]
+            );
+            if (Math.abs(magnitude - SensorManager.GRAVITY_EARTH) < ACCEL_MOTION_THRESHOLD) {
+                return;
+            }
+            long nowElapsed = SystemClock.elapsedRealtime();
+            if (accelMotionCount == 0 || nowElapsed - accelMotionFirstElapsed > ACCEL_MOTION_WINDOW_MS) {
+                accelMotionCount = 1;
+                accelMotionFirstElapsed = nowElapsed;
+                return;
+            }
+            accelMotionCount++;
+            if (accelMotionCount >= ACCEL_MOTION_SAMPLES && stationary) {
+                Log.d(TAG, "加速度センサーで移動再開を検知しました");
+                exitStationary(bestLocation);
+                maybeSend();
+            }
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {}
     };
 
     // -----------------------------------------------------------------------
@@ -240,32 +377,249 @@ public class LocationForegroundService extends Service {
         if (locationManager == null) {
             return;
         }
+        smartLocation = NomadPulseConfig.load(this).smartLocation;
 
-        List<String> providers = locationManager.getAllProviders();
-        boolean requested = false;
-        // 無効なプロバイダーでも登録しておけば、有効になった時点で配信される
-        if (providers.contains(LocationManager.GPS_PROVIDER)) {
-            requested |= requestUpdates(LocationManager.GPS_PROVIDER, GPS_MIN_TIME_MS, GPS_MIN_DISTANCE_M);
-        }
-        if (providers.contains(LocationManager.NETWORK_PROVIDER)) {
-            requested |= requestUpdates(LocationManager.NETWORK_PROVIDER, NETWORK_MIN_TIME_MS, 0f);
-        }
-        if (!requested) {
+        if (!applyLocationIntervals()) {
             return;
         }
         locationUpdatesStarted = true;
+        startPassiveUpdates();
 
         // 直近の既知の位置で、すぐに1回送信できるようにする
-        for (String provider : providers) {
+        for (String provider : locationManager.getAllProviders()) {
+            if (LocationManager.PASSIVE_PROVIDER.equals(provider)) {
+                continue;
+            }
             try {
                 Location last = locationManager.getLastKnownLocation(provider);
                 if (last != null) {
-                    handleNewLocation(last);
+                    handleNewLocation(last, false);
                 }
             } catch (SecurityException | IllegalArgumentException ignored) {}
         }
+        // 他アプリの最後の記録が1分以内なら、最初から相乗りモードで始める
+        // （getLastKnownLocation はキャッシュを返すだけで測位を起動しない）
+        try {
+            Location lastPassive = locationManager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER);
+            if (lastPassive != null) {
+                handleNewLocation(lastPassive, true);
+            }
+        } catch (SecurityException | IllegalArgumentException ignored) {}
 
-        workerHandler.postDelayed(heartbeat, HEARTBEAT_INTERVAL_MS);
+        workerHandler.postDelayed(heartbeat, HEARTBEAT_CHECK_MS);
+    }
+
+    /**
+     * 現在のモード（移動中／静止中）に合わせた間隔で位置情報の取得を登録し直す
+     *
+     * @return どちらかのプロバイダーで登録できたら true
+     */
+    private boolean applyLocationIntervals() {
+        if (locationManager == null) {
+            return false;
+        }
+        try {
+            locationManager.removeUpdates(locationListener);
+        } catch (Exception ignored) {}
+        boolean effectiveStationary = smartLocation && stationary;
+        boolean effectivePassive = smartLocation && passiveMode;
+        long gpsMinTime = effectiveStationary ? STATIONARY_MIN_TIME_MS : MOVING_GPS_MIN_TIME_MS;
+        float gpsMinDistance = effectiveStationary ? STATIONARY_GPS_MIN_DISTANCE_M : MOVING_GPS_MIN_DISTANCE_M;
+        long networkMinTime;
+        if (effectivePassive) {
+            // 相乗り中は自前GPSを止め、ネットワーク位置だけ受け皿として残す
+            networkMinTime = effectiveStationary ? STATIONARY_MIN_TIME_MS : PASSIVE_NETWORK_MIN_TIME_MS;
+        } else {
+            networkMinTime = effectiveStationary ? STATIONARY_MIN_TIME_MS : MOVING_NETWORK_MIN_TIME_MS;
+        }
+        List<String> providers = locationManager.getAllProviders();
+        boolean requested = false;
+        // 無効なプロバイダーでも登録しておけば、有効になった時点で配信される
+        if (!effectivePassive && providers.contains(LocationManager.GPS_PROVIDER)) {
+            requested |= requestUpdates(LocationManager.GPS_PROVIDER, gpsMinTime, gpsMinDistance);
+        }
+        if (providers.contains(LocationManager.NETWORK_PROVIDER)) {
+            requested |= requestUpdates(LocationManager.NETWORK_PROVIDER, networkMinTime, 0f);
+        }
+        Log.d(TAG, "位置情報の取得間隔を切り替えました: "
+            + (!smartLocation ? "従来" : effectivePassive ? "相乗り" : effectiveStationary ? "静止" : "移動")
+            + " GPS=" + (effectivePassive ? "停止" : gpsMinTime + "ms")
+            + " ネットワーク=" + networkMinTime + "ms");
+        return requested;
+    }
+
+    /** パッシブ位置（他アプリの測位への相乗り）の登録を開始する */
+    private void startPassiveUpdates() {
+        if (passiveUpdatesStarted || !smartLocation || locationManager == null) {
+            return;
+        }
+        if (!locationManager.getAllProviders().contains(LocationManager.PASSIVE_PROVIDER)) {
+            return;
+        }
+        try {
+            locationManager.requestLocationUpdates(
+                LocationManager.PASSIVE_PROVIDER,
+                PASSIVE_MIN_TIME_MS,
+                0f,
+                passiveListener,
+                workerThread.getLooper()
+            );
+            passiveUpdatesStarted = true;
+        } catch (SecurityException | IllegalArgumentException e) {
+            Log.e(TAG, "パッシブ位置の取得を開始できませんでした", e);
+        }
+    }
+
+    private void stopPassiveUpdates() {
+        if (passiveUpdatesStarted && locationManager != null) {
+            try {
+                locationManager.removeUpdates(passiveListener);
+            } catch (Exception ignored) {}
+        }
+        passiveUpdatesStarted = false;
+        passiveMode = false;
+    }
+
+    /**
+     * パッシブ記録が相乗りに使えるか判定する
+     * 最後の記録が60秒以内で精度50m以内なら使う。移動中は古い位置を
+     * 現在地として扱わないよう、15秒以内か速度×経過時間が25m以内に限る。
+     */
+    private boolean isUsablePassiveLocation(Location location) {
+        if (!location.hasAccuracy() || location.getAccuracy() > PASSIVE_MAX_ACCURACY_M) {
+            return false;
+        }
+        long ageMs = SystemClock.elapsedRealtime() - location.getElapsedRealtimeNanos() / 1_000_000L;
+        if (ageMs < 0 || ageMs > PASSIVE_FRESH_MS) {
+            return false;
+        }
+        if (stationary || ageMs <= PASSIVE_MOVING_MAX_AGE_MS) {
+            return true;
+        }
+        return location.hasSpeed() && location.getSpeed() * ageMs / 1000f <= SEND_DISTANCE_M;
+    }
+
+    /** パッシブ記録が60秒途切れたら相乗りをやめて自前測位に戻る（workerThread 上で呼ぶ） */
+    private void expirePassiveModeIfStale() {
+        if (passiveMode
+            && SystemClock.elapsedRealtime() - lastPassiveElapsed > PASSIVE_FRESH_MS) {
+            passiveMode = false;
+            Log.d(TAG, "パッシブ位置が途切れたため自前測位に戻ります");
+            applyLocationIntervals();
+        }
+    }
+
+    /** 設定変更（スマート／従来の切替）を反映する（workerThread 上で呼ぶ） */
+    private void applyConfigChange() {
+        boolean newSmart = NomadPulseConfig.load(this).smartLocation;
+        if (newSmart == smartLocation && locationUpdatesStarted) {
+            return;
+        }
+        smartLocation = newSmart;
+        if (!smartLocation) {
+            passiveMode = false;
+            stationary = false;
+            stopPassiveUpdates();
+            stopAccelerometer();
+        } else {
+            startPassiveUpdates();
+        }
+        if (locationUpdatesStarted) {
+            applyLocationIntervals();
+        }
+        Log.d(TAG, "位置情報取得モードを切り替えました: " + (smartLocation ? "スマート" : "従来"));
+    }
+
+    /** 静止中だけ加速度センサーを登録する（移動再開の検知用） */
+    private void startAccelerometer() {
+        if (accelerometerStarted) {
+            return;
+        }
+        if (sensorManager == null) {
+            sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        }
+        if (sensorManager == null) {
+            return;
+        }
+        if (accelerometer == null) {
+            accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        }
+        if (accelerometer == null) {
+            Log.w(TAG, "加速度センサーがないため、定期位置確認だけで移動再開を検知します");
+            return;
+        }
+        if (accelerometer.getFifoMaxEventCount() == 0) {
+            // バッチ配信ができない機種では1HzでもCPU起床が増えて省電力にならないため使わない
+            Log.w(TAG, "加速度センサーのバッチ配信ができないため、定期位置確認だけで移動再開を検知します");
+            return;
+        }
+        accelerometerStarted = sensorManager.registerListener(
+            accelerometerListener,
+            accelerometer,
+            ACCEL_SAMPLING_PERIOD_US,
+            ACCEL_MAX_REPORT_LATENCY_US,
+            workerHandler
+        );
+    }
+
+    private void stopAccelerometer() {
+        if (accelerometerStarted && sensorManager != null) {
+            sensorManager.unregisterListener(accelerometerListener);
+        }
+        accelerometerStarted = false;
+        accelMotionCount = 0;
+    }
+
+    /**
+     * 新しい位置から静止／移動の状態を更新する（workerThread 上で呼ぶ）
+     * 静止が3分続いたら取得間隔を5分に落とし、アンカーから50m離れたら戻す。
+     */
+    private void updateStationaryState(Location location) {
+        if (!smartLocation) {
+            return;
+        }
+        if (location == null || System.currentTimeMillis() - location.getTime() > MAX_LOCATION_AGE_MS) {
+            return;
+        }
+        long nowElapsed = SystemClock.elapsedRealtime();
+        if (stationary) {
+            if (stationaryAnchor != null
+                && location.distanceTo(stationaryAnchor) >= RESUME_DISTANCE_M) {
+                Log.d(TAG, "位置の移動で移動再開を検知しました");
+                exitStationary(location);
+            }
+            return;
+        }
+        float radius = STATIONARY_RADIUS_M;
+        if (location.hasAccuracy()) {
+            // 精度が悪い場所ではGPSの揺れだけで静止判定がリセットされないよう半径を広げる
+            radius = Math.max(radius, Math.min(location.getAccuracy(), 75f));
+        }
+        boolean movingFast = location.hasSpeed() && location.getSpeed() >= MOVING_SPEED_MPS;
+        if (stationaryAnchor == null || movingFast
+            || location.distanceTo(stationaryAnchor) > radius) {
+            stationaryAnchor = new Location(location);
+            stationaryAnchorSinceElapsed = nowElapsed;
+            return;
+        }
+        if (nowElapsed - stationaryAnchorSinceElapsed >= STATIONARY_CONFIRM_MS) {
+            stationary = true;
+            applyLocationIntervals();
+            startAccelerometer();
+            Log.d(TAG, "静止と判定しました。取得間隔を落とします");
+        }
+    }
+
+    /** 静止モードを抜けて移動中の間隔に戻す（workerThread 上で呼ぶ） */
+    private void exitStationary(Location location) {
+        if (!stationary) {
+            return;
+        }
+        stationary = false;
+        stopAccelerometer();
+        stationaryAnchor = location != null ? new Location(location) : null;
+        stationaryAnchorSinceElapsed = SystemClock.elapsedRealtime();
+        applyLocationIntervals();
     }
 
     private boolean requestUpdates(String provider, long minTimeMs, float minDistanceM) {
@@ -285,6 +639,8 @@ public class LocationForegroundService extends Service {
     }
 
     private void stopLocationUpdates() {
+        stopAccelerometer();
+        stopPassiveUpdates();
         if (locationManager != null) {
             try {
                 locationManager.removeUpdates(locationListener);
@@ -294,18 +650,34 @@ public class LocationForegroundService extends Service {
     }
 
     /** workerThread 上で呼ばれる（getLastKnownLocation 経由の初回のみメインスレッド） */
-    private void handleNewLocation(final Location location) {
+    private void handleNewLocation(final Location location, final boolean fromPassive) {
         if (Thread.currentThread() != workerThread) {
             Handler handler = workerHandler;
             if (handler != null) {
-                handler.post(() -> handleNewLocation(location));
+                handler.post(() -> handleNewLocation(location, fromPassive));
             }
             return;
+        }
+        if (fromPassive) {
+            if (!smartLocation) {
+                return;
+            }
+            if (isUsablePassiveLocation(location)) {
+                lastPassiveElapsed = location.getElapsedRealtimeNanos() / 1_000_000L;
+                if (!passiveMode) {
+                    passiveMode = true;
+                    Log.d(TAG, "他アプリの測位に相乗りします（自前GPSを停止）");
+                    applyLocationIntervals();
+                }
+            }
+        } else {
+            expirePassiveModeIfStale();
         }
         if (isBetterLocation(location, bestLocation)) {
             bestLocation = location;
         }
         lastLocation = bestLocation;
+        updateStationaryState(bestLocation);
         // タイムライン用に溜めておく（Vue側が止まっている間の記録。共有設定とは無関係）
         TimelinePointQueue.record(this, bestLocation);
         LocationUpdateListener listener = locationUpdateListener;
@@ -365,12 +737,26 @@ public class LocationForegroundService extends Service {
         if (nowElapsed - lastSentElapsed < MIN_SEND_INTERVAL_MS) {
             return;
         }
+        // 変化駆動送信（スマート時のみ）：前回送信位置から25m以上動いた時だけ送り、
+        // 動いていない間はheartbeat間隔（移動中60秒・静止中5分）でのみ再送する。
+        // 従来モードでは毎回新規取得した位置をそのまま送る（最短10秒間隔＋30秒heartbeat）
+        if (smartLocation) {
+            long heartbeatInterval = stationary
+                ? STATIONARY_HEARTBEAT_INTERVAL_MS
+                : MOVING_HEARTBEAT_INTERVAL_MS;
+            if (lastSentLocation != null
+                && location.distanceTo(lastSentLocation) < SEND_DISTANCE_M
+                && nowElapsed - lastSentElapsed < heartbeatInterval) {
+                return;
+            }
+        }
         if (System.currentTimeMillis() - location.getTime() > MAX_LOCATION_AGE_MS) {
             return;
         }
         // Vue側が直近で送信できていれば、二重に送らない
         // （バックグラウンドでWebViewが止まっている間や、タスクキル後・端末起動後はこちらが送る）
-        if (nowElapsed - lastWebSentElapsed < WEB_SENT_GRACE_MS) {
+        long webSentGrace = smartLocation ? WEB_SENT_GRACE_MS : 20_000L;
+        if (nowElapsed - lastWebSentElapsed < webSentGrace) {
             return;
         }
         final NomadPulseConfig config = NomadPulseConfig.load(this);
@@ -388,6 +774,7 @@ public class LocationForegroundService extends Service {
         }
 
         lastSentElapsed = nowElapsed;
+        lastSentLocation = new Location(location);
         try {
             sendExecutor.execute(() -> sendLocation(location, config));
         } catch (Exception e) {

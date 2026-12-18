@@ -17,21 +17,18 @@ if (
 }
 
 $id = $_SERVER['HTTP_ID'];
+enforceRateLimit('forgot:id:' . $id, 5, 60 * 60);
+enforceRateLimit('forgot:ip:' . clientIp(), 20, 60 * 60);
 $mailAddress = $_SERVER['HTTP_MAILADDRESS'];
 $otp = requestOnetimeTokenForgotPassword($id, $mailAddress);
+// アカウントの存在を漏らさないよう、成否によらず同じ応答を返す
+echo json_encode([
+  'status' => 'ok',
+  'reason' => 'Send mail to your mailaddress!',
+  'id' => $id
+]);
 if ($otp) {
-  echo json_encode([
-    'status' => 'ok',
-    'reason' => 'Send mail to your mailaddress!',
-    'id' => $id
-  ]);
   $secretId = idToSecretId($id);
   $mailAddress = secretIdToMailAddress($secretId);
-  sendMail($mailAddress, 'アクセストークンのお知らせ', '<p>アクセストークンはこちら！</p><h1>' . $otp . '</h1><p>このコードは一回のみ有効やで<br>身に覚えがなかったらヤバいかも気を付けてね</p>');
-} else {
-  echo json_encode([
-    'status' => 'ng',
-    'reason' => 'Unknown user',
-    'errCode' => 20
-  ]);
+  sendMail($mailAddress, 'アクセストークンのお知らせ', '<p>アクセストークンはこちら！</p><h1>' . $otp . '</h1><p>このコードは30分以内に一回のみ有効やで<br>身に覚えがなかったらヤバいかも気を付けてね</p>');
 }

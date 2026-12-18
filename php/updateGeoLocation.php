@@ -16,47 +16,21 @@ if (
   exit;
 }
 $id = $_SERVER['HTTP_ID'];
-$lat = $_SERVER['HTTP_LAT'];
-$lng = $_SERVER['HTTP_LNG'];
-if (isset($_SERVER['HTTP_BATTERYLEVEL'])) {
-  $batteryLevel = $_SERVER['HTTP_BATTERYLEVEL'];
-} else {
-  $batteryLevel = 'null';
-}
-if (isset($_SERVER['HTTP_BATTERYCHARGING'])) {
-  $batteryCharging = $_SERVER['HTTP_BATTERYCHARGING'];
-} else {
-  $batteryCharging = 'null';
-}
 $secretId = idToSecretId($id);
-$ipAddress = $_SERVER['REMOTE_ADDR'];
-$unixtime = time();
 
-//既にデータが入っているか確認
-$res = SQLfind('location_list', 'secretId', $secretId);
-if (!$res) {
-  SQLinsert('location_list', [
-    'secretId' => $secretId,
-    'lat' => 0,
-    'lng' => 0,
-    'unixtime' => 0,
-    'ipAddress' => ''
-  ]);
+/**
+ * 位置情報の保存は共通処理に集約する
+ * （数値・範囲の検証とプリペアドステートメント化済み。
+ * 通常の地図表示中は getMyFriendList.php との送受信統合で送られ、
+ * このエンドポイントはネイティブ側のバックグラウンド送信が使う）
+ */
+$updated = false;
+if ($secretId) {
+  $updated = updateLocationFromHeaders(SQLConnect(), $secretId);
 }
-$sql = "
-  update location_list set
-  lat = {$lat},
-  lng = {$lng},
-  unixtime = {$unixtime},
-  ipAddress = '{$ipAddress}',
-  batteryLevel = {$batteryLevel},
-  batteryCharging = {$batteryCharging}
-  where secretId = '{$secretId}';
-";
-SQL($sql);
 
 echo json_encode([
-  'status' => 'ok',
+  'status' => $updated ? 'ok' : 'invalid',
   'id' => $id,
-  'unixtime' => $unixtime,
+  'unixtime' => time(),
 ]);

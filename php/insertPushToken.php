@@ -24,6 +24,31 @@ $secretId = idToSecretId($id);
 $endpoint = $_SERVER['HTTP_ENDPOINT'];
 $publickey = $_SERVER['HTTP_PUBLICKEY'];
 $pushtoken = $_SERVER['HTTP_PUSHTOKEN'];
+if (
+  !$secretId ||
+  !str_starts_with($endpoint, 'https://') ||
+  !filter_var($endpoint, FILTER_VALIDATE_URL) ||
+  strlen($endpoint) > 2048 ||
+  strlen($publickey) > 512 ||
+  strlen($pushtoken) > 512
+) {
+  echo json_encode([
+    'status' => 'invalid',
+    'reason' => 'invalid push token',
+    'errCode' => 2
+  ]);
+  exit;
+}
+// 1ユーザーあたりの登録上限
+$existing = SQLfindAll('push_token_list', 'secretId', $secretId);
+if (count($existing) >= 10) {
+  echo json_encode([
+    'status' => 'ng',
+    'reason' => 'too many push tokens',
+    'errCode' => 11
+  ]);
+  exit;
+}
 $res = SQLfindSome('push_token_list', [
   [
     'key' => 'secretId',

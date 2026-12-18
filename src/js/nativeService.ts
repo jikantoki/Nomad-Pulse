@@ -36,6 +36,7 @@ interface NomadPulseNativePlugin {
     apiToken: string
     apiPassword: string
     apiUrl: string
+    smartLocation: boolean
     pause: boolean
     shareTimeEnabled: boolean
     shareTimeStartHour: number
@@ -96,6 +97,7 @@ function buildConfig () {
     apiToken: env.VUE_APP_API_TOKEN ?? '',
     apiPassword: env.VUE_APP_API_ACCESSKEY ?? '',
     apiUrl: 'https://api.nomadpulse.enoki.xyz/updateGeoLocation.php',
+    smartLocation: settings.developerOptions.locationMode !== 'legacy',
     pause: !!location.pause,
     shareTimeEnabled: !!location.shareTime.enabled,
     shareTimeStartHour: Number(location.shareTime.start.hour) || 0,

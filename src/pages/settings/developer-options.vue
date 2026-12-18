@@ -13,6 +13,25 @@ v-card(
   v-card-text(style="height: inherit; overflow-y: auto;")
     p ここに表示されている設定項目は、一部アプリの再起動が必要なものがあります。
     .settings-list
+      .setting-item
+        .icon
+          v-icon mdi-crosshairs-gps
+        .text
+          p.title 位置情報の取得方法
+          p.description スマートは適応間隔・変化駆動送信・他アプリの測位への相乗りで省電力。従来は毎回新規取得して送信
+      .setting-button-item
+        .li(
+          style="width: 50%;"
+          :class="{ selected: settings.developerOptions.locationMode !== 'legacy' }"
+          @click="settings.developerOptions.locationMode = 'smart'"
+          )
+          p スマート（省電力）
+        .li(
+          style="width: 50%;"
+          :class="{ selected: settings.developerOptions.locationMode === 'legacy' }"
+          @click="settings.developerOptions.locationMode = 'legacy'"
+          )
+          p 従来（毎回新規取得）
       .setting-item(
         v-ripple
         @click="$router.push('/tutorial')"

@@ -51,6 +51,18 @@ export default {
      */
     return new Promise((resolve, reject) => {
       const request = new XMLHttpRequest()
+      // 通信が返ってこない時に画面が固まったままにならないよう、15秒で打ち切る
+      request.timeout = 15_000
+      request.addEventListener('timeout', () => {
+        reject({
+          ajaxInfo: {
+            status: 0,
+            statusText: 'timeout',
+            url: request.responseURL,
+            timeout: request.timeout,
+          },
+        })
+      })
       request.addEventListener('readystatechange', () => {
         if (request.readyState == 4) {
           if (request.status === 200) {

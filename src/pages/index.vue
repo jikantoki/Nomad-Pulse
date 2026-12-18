@@ -99,6 +99,16 @@ div(style="height: 100%; width: 100%")
         style="background-color: rgb(var(--v-theme-primary)); color: white"
         )
         v-icon mdi-account-multiple
+  //- 左上のコイン残高（ログイン中のみ。タップでコインページへ）
+  .coin-balance-pill(
+    v-if="myProfile && !myProfile.guest && myProfile.userId"
+    v-ripple
+    @click="$router.push('/coin')"
+    role="button"
+    aria-label="コイン残高"
+    )
+    v-icon(size="20" color="amber-darken-2") mdi-circle-multiple
+    span {{ coin ? coin.balance.toLocaleString() : '―' }}
   //-- 右上のアカウントボタン --
   .right-top-buttons
     .account-button
@@ -121,6 +131,26 @@ div(style="height: 100%; width: 100%")
         color="rgb(var(--v-theme-primary)"
         size="x-large"
       )
+  //- 起動直後、友達の最新位置が届くまでの表示（前回分が表示されていても最新ではない）
+  .friend-location-status(
+    v-if="friendLocationInitialLoading || friendLocationLoadError"
+    role="status"
+    aria-live="polite"
+    )
+    template(v-if="friendLocationInitialLoading")
+      v-progress-circular(
+        indeterminate
+        size="18"
+        width="2"
+        color="primary"
+        )
+      span 友達の位置情報を取得中…
+    template(v-else)
+      v-icon(
+        size="18"
+        color="error"
+        ) mdi-alert-circle-outline
+      span 友達の位置情報を取得できませんでした
   //- 地図で押したアカウントの詳細カード
   .detail-card-target
     v-card(
@@ -406,16 +436,18 @@ div(style="height: 100%; width: 100%")
           @click="timelineMode = false"
           icon="mdi-close"
           )
+      p.timeline-adopted-note(v-if="notAdoptedDays > 0")
+        | 複数端末の記録がある日は、移動距離の多い端末の分を表示しています（この端末が採用されていない日: {{ notAdoptedDays }}日）
       .timeline-dialog-body
         TimelineView(
           v-if="timelineMode"
-          :entries="timelineData"
+          :entries="displayTimelineData"
           :get-address="getAddress"
           @address="onTimelineAddress"
           )
   TimelineExportDialog(
     v-model="timelineExportDialog"
-    :entries="timelineData"
+    :entries="displayTimelineData"
     )
   v-dialog(
     v-model="acceptDialog"
@@ -440,7 +472,7 @@ div(style="height: 100%; width: 100%")
   import { App } from '@capacitor/app'
   import { BackgroundRunner } from '@capacitor/background-runner'
   import { Browser } from '@capacitor/browser'
-  import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core'
+  import { Capacitor, registerPlugin } from '@capacitor/core'
   import { Device } from '@capacitor/device'
   import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
   import { Geolocation, type Position } from '@capacitor/geolocation'
@@ -454,7 +486,15 @@ div(style="height: 100%; width: 100%")
 
   import muniArray from '@/js/muni'
   import { clearNativeTimelinePoints, fetchNativeTimelinePoints, markLocationSentByWeb, openBatteryOptimizationSettings, watchNativeLocation } from '@/js/nativeService'
-  import { addTimelinePoint, normalizeTimeline, type TimelineEntry } from '@/js/timeline'
+  import { addTimelinePoint, entryDeviceShort, normalizeTimeline, type TimelineEntry } from '@/js/timeline'
+  import {
+    buildDisplayEntries,
+    type CoinInfo,
+    getCachedSyncInfo,
+    getDeviceShort,
+    mergeAdoptedEntries,
+    syncTimeline,
+  } from '@/js/timelineSync'
   // @ts-ignore
   import mixins from '@/mixins/mixins'
   import { useMyProfileStore } from '@/stores/myProfile'
@@ -531,8 +571,27 @@ div(style="height: 100%; width: 100%")
         detailCardTargetAddressKey: null as string | null,
         /** Androidのネイティブ位置情報の受信を止める関数 */
         stopNativeLocation: null as null | (() => void),
+        backButtonHandle: null as any,
+        webWatchId: null as any,
+        backgroundWatcherId: null as null | string,
         /** 友達リスト */
         friendList: [] as any[],
+        /** 起動後、友達の最新位置をまだ取得できていない（「取得中」表示用） */
+        friendLocationInitialLoading: true,
+        /** 友達の位置情報の取得に失敗した（次の定期取得で成功すれば消える） */
+        friendLocationLoadError: false,
+        /** 友達の位置情報を取得中かどうか（重なって取得しないため） */
+        friendLocationUpdating: false,
+        /** 最後にサーバーへ送信した自分の位置（変化駆動送信の比較対象） */
+        lastSentMyLocation: null as [number, number] | null,
+        /** 最後にサーバーと送受信した時刻（epochミリ秒） */
+        lastSyncAt: 0,
+        /** 現在地を最後に取得した時刻（epochミリ秒。古い位置を現在地として送らないため） */
+        lastGetLocationAt: 0,
+        /** 画面が表示されているか（非表示の間は定期通信を止める） */
+        pageVisible: typeof document === 'undefined' || document.visibilityState !== 'hidden',
+        /** 5秒ごとの現在地記録タイマー（クリア用） */
+        localRecordInterval: null as any,
         /** 設定ストア */
         settings: useSettingsStore(),
         /** タイムラインデータ（古い順、滞在と移動） */
@@ -545,7 +604,41 @@ div(style="height: 100%; width: 100%")
         timelineImportedAt: 0,
         /** タイムラインのエクスポートダイアログ */
         timelineExportDialog: false,
+        /** コイン残高（サーバー同期で更新。ゲストは表示しない） */
+        coin: null as CoinInfo | null,
+        /** 採用端末分のタイムラインキャッシュ（表示用。自端末の記録とは分けて持つ） */
+        adoptedTimelineData: [] as TimelineEntry[],
+        /** 日付→採用端末ID短縮（サーバー判定） */
+        adoptedDeviceByDay: {} as Record<string, string>,
+        /** 自端末の記録が採用されていない日数 */
+        notAdoptedDays: 0,
+        /** タイムライン同期中かどうか */
+        timelineSyncing: false,
+        /** 同期中に来た再同期の予約（構造変化時は即時） */
+        timelineSyncQueued: false,
+        timelineSyncForceQueued: false,
+        /** 最後にタイムライン同期を始めた時刻 */
+        lastTimelineSyncAt: 0,
+        /** 間引き同期のタイマー */
+        timelineSyncTimer: null as any,
       }
+    },
+    computed: {
+      /**
+       * 表示用タイムライン。複数端末では日ごとに採用端末の分だけを出し、
+       * 自端末が非採用の日のローカル記録は消さずに隠す（逆転で戻る）
+       */
+      displayTimelineData (): TimelineEntry[] {
+        if (!this.myProfile || this.myProfile.guest) {
+          return this.timelineData
+        }
+        return buildDisplayEntries(
+          this.timelineData,
+          this.adoptedTimelineData,
+          this.adoptedDeviceByDay,
+          getDeviceShort(),
+        )
+      },
     },
     watch: {
       /** プロフィール詳細を押された時に、現在の住所を表示する */
@@ -614,8 +707,12 @@ div(style="height: 100%; width: 100%")
       /** ローカルストレージから最後に取得した位置情報を読み込み */
       const localStorageLatlng = localStorage.getItem('latlng')
       if (localStorageLatlng) {
-        this.myLocation = JSON.parse(localStorageLatlng)
-        this.lastGetLocation = JSON.parse(localStorageLatlng)
+        try {
+          this.myLocation = JSON.parse(localStorageLatlng)
+          this.lastGetLocation = JSON.parse(localStorageLatlng)
+        } catch {
+          // 壊れたキャッシュは無視する
+        }
         /** バグるので0.1秒待ってから地図の中心を設定 */
         setTimeout(() => {
           this.leaflet.center = this.myLocation
@@ -648,13 +745,46 @@ div(style="height: 100%; width: 100%")
 
       const locationList = localStorage.getItem('locationList')
       if (locationList) {
-        this.friendList = JSON.parse(locationList)
+        try {
+          this.friendList = JSON.parse(locationList)
+        } catch {
+          this.friendList = []
+        }
         let cnt = 0
         for (const friend of this.friendList) {
           this.friendList[cnt].friendProfile.lastGetLocationTime = new Date(friend.location.unixtime * 1000)
           cnt++
         }
       }
+
+      /**
+       * 友達の最新位置は、権限確認やタイムライン取り込みを待たずに取りに行く
+       * （取得が終わるまでは地図上に「取得中」を表示する。
+       * 承認待ち友達の判定も同じ応答で済ませ、起動時に同じAPIを2回叩かない）
+       */
+      this.updateLocation(this.isSmartLocation()).then(() => {
+        if (this.acceptList.length > 0 && history.length <= 2) {
+          this.acceptDialog = true
+        }
+      })
+      /**
+       * サーバーと定期通信して友達の位置情報を更新する
+       * スマート：30秒間隔で自分の位置送信も同じリクエストにまとめ、画面が非表示の間は止める
+       * （戻ってきたら即座に1回通信する。非表示中の送信はネイティブ側が担当する）
+       * 従来：10秒間隔で友達位置だけ取得する（自分の送信は5秒ごとの記録側で行う）
+       */
+      this.updateLocationInterval = setInterval(
+        async () => {
+          if (this.isSmartLocation()) {
+            if (this.pageVisible && Date.now() - this.lastSyncAt >= 30_000) {
+              await this.updateLocation()
+            }
+          } else if (Date.now() - this.lastSyncAt >= 10_000) {
+            await this.updateLocation(false)
+          }
+        },
+        5000)
+      document.addEventListener('visibilitychange', this.onVisibilityChange)
 
       /** 位置情報の許可を確認 */
       if (Capacitor.getPlatform() === 'web') {
@@ -686,7 +816,7 @@ div(style="height: 100%; width: 100%")
       }
 
       /** バックボタンのリスナーを追加 */
-      App.addListener('backButton', () => {
+      this.backButtonHandle = App.addListener('backButton', () => {
         if (this.timelineMode) {
           /** タイムラインモードを閉じる */
           this.timelineMode = false
@@ -727,11 +857,20 @@ div(style="height: 100%; width: 100%")
        * 時刻が記録済み範囲に入って取り込めなくなるので、タイマー開始前に行う
        */
       await this.importNativeTimelinePoints()
+      /** 採用分キャッシュと前回のコイン残高を読み、サーバーと同期する（初回は既存分の移行） */
+      await this.loadAdoptedTimeline()
+      if (this.myProfile && !this.myProfile.guest && this.myProfile.userId) {
+        const cached = getCachedSyncInfo(this.myProfile.userId)
+        this.coin = cached.coin
+        this.adoptedDeviceByDay = cached.adoptedDeviceByDay
+        this.notAdoptedDays = cached.notAdoptedDays
+      }
+      this.kickTimelineSync(true)
 
       // Webの場合は従来のAPIで位置情報追跡
       if (Capacitor.getPlatform() === 'web') {
         /** 現在地を監視 */
-        Geolocation.watchPosition({
+        this.webWatchId = await Geolocation.watchPosition({
           enableHighAccuracy: true,
           timeout: 20_000,
           interval: 20_000,
@@ -747,6 +886,7 @@ div(style="height: 100%; width: 100%")
          */
         this.stopNativeLocation = await watchNativeLocation(location => {
           this.lastGetLocation = [location.latitude, location.longitude]
+          this.lastGetLocationAt = location.time
         })
       } else if (Capacitor.getPlatform() !== 'web') {
         // iOSなどでは位置情報のバックグラウンド追跡にプラグインを使う
@@ -776,16 +916,22 @@ div(style="height: 100%; width: 100%")
               position.coords.latitude,
               position.coords.longitude,
             ]
+            this.lastGetLocationAt = Date.now()
           }
           // this.watchPosition(position)
           return location
         }).then(watcherId => {
+          this.backgroundWatcherId = watcherId
           localStorage.setItem('watcherId', watcherId)
         })
       }
 
-      // 5秒に一回、位置情報に関わらずサーバーにリクエストを送る
-      setInterval(async () => {
+      // 5秒に一回、現在地をタイムラインに記録する（サーバー送信は変化駆動＋30秒同期に集約）
+      // 画面が非表示の間は止める。その間の記録はネイティブ側のキューが担当する
+      this.localRecordInterval = setInterval(async () => {
+        if (this.isSmartLocation() && !this.pageVisible) {
+          return
+        }
         /**
          * バックグラウンドから戻った直後は、現在地を記録する前に
          * ネイティブ側に溜まった分を取り込む（時刻の順序を守るため）
@@ -840,44 +986,25 @@ div(style="height: 100%; width: 100%")
         }
       }, 500)
 
-      // 承認していない友達リクエストがあったらポップアップを表示
-      const res: any = await this.sendAjaxWithAuth('/getMyFriendList.php', {
-        id: this.myProfile.userId,
-        token: this.myProfile.userToken,
-        withLocation: true,
-      })
-      if (res && res.body) {
-        const allFriendList: any[] = res.body.friendList
-        this.acceptList = []
-        if (allFriendList && allFriendList[0]) {
-          for (const friend of allFriendList) {
-            friend.friendProfile.userId = friend.friendRealId
-            if (friend.status == 'request' && friend.fromUserId != res.body.mySecretId) {
-              this.acceptList.push(friend.friendProfile)
-            }
-          }
-        }
-      }
-      if (this.acceptList.length > 0 && history.length <= 2) {
-        this.acceptDialog = true
-      }
-
-      /** 友達の現在地を更新 */
-      this.updateLocation()
-      /** 10秒に1回、サーバーと通信して位置情報を更新 */
-      this.updateLocationInterval = setInterval(
-        async () => this.updateLocation(),
-        10_000)
       /** 「◯分前」の表示を時間の経過に合わせて更新する */
       this.clockInterval = setInterval(() => {
         this.clockNow = Date.now()
       }, 15_000)
     },
     unmounted () {
-      App.removeAllListeners()
+      this.backButtonHandle?.then((handle: any) => handle.remove())
+      document.removeEventListener('visibilitychange', this.onVisibilityChange)
       this.stopNativeLocation?.()
+      if (this.webWatchId) {
+        Geolocation.clearWatch({ id: this.webWatchId })
+      }
+      if (this.backgroundWatcherId) {
+        BackgroundGeolocation.removeWatcher({ id: this.backgroundWatcherId })
+      }
       clearInterval(this.updateLocationInterval)
+      clearInterval(this.localRecordInterval)
       clearInterval(this.clockInterval)
+      clearTimeout(this.timelineSyncTimer)
       /** 未保存のタイムラインを書き出す */
       this.saveTimeline()
     },
@@ -896,7 +1023,9 @@ div(style="height: 100%; width: 100%")
           raw = []
         }
         const before = Array.isArray(raw) ? raw.length : 0
+        // ローカル記録は自端末分だけを持つ（旧形式は normalizeTimeline が自端末IDを付ける）
         this.timelineData = normalizeTimeline(raw)
+          .filter(e => entryDeviceShort(e.id) === getDeviceShort())
         if (before !== this.timelineData.length || before === 0) {
           await this.saveTimeline()
         }
@@ -917,9 +1046,11 @@ div(style="height: 100%; width: 100%")
       },
       /** タイムライン画面で調べた住所を保存する */
       async onTimelineAddress (entry: TimelineEntry, address: string) {
-        if (entry.type === 'stay') {
+        // 他端末（採用分）の滞在は自端末から書き換えられない
+        if (entry.type === 'stay' && entryDeviceShort(entry.id) === getDeviceShort()) {
           entry.address = address
           await this.saveTimeline()
+          this.kickTimelineSync(true)
         }
       },
       /** 位置をタイムラインに記録する（滞在・移動の判定は src/js/timeline.ts） */
@@ -928,6 +1059,96 @@ div(style="height: 100%; width: 100%")
         // 行が増減したときはすぐ、それ以外は30秒に1回だけ保存する
         if (changed || Date.now() - this.timelineSavedAt > 30_000) {
           await this.saveTimeline()
+        }
+        // サーバー同期は構造変化時は即時、それ以外は30秒に1回へ間引く
+        this.kickTimelineSync(changed)
+      },
+      /** 採用端末分のタイムラインキャッシュを読み込む（表示用） */
+      async loadAdoptedTimeline () {
+        try {
+          const file = await Filesystem.readFile({
+            path: 'adopted-timeline.json',
+            directory: Directory.Data,
+            encoding: Encoding.UTF8,
+          })
+          this.adoptedTimelineData = normalizeTimeline(JSON.parse(String(file.data)))
+        } catch {
+          this.adoptedTimelineData = []
+        }
+      },
+      /** 採用端末分のタイムラインキャッシュを保存する */
+      async saveAdoptedTimeline () {
+        try {
+          await Filesystem.writeFile({
+            path: 'adopted-timeline.json',
+            directory: Directory.Data,
+            encoding: Encoding.UTF8,
+            data: JSON.stringify(this.adoptedTimelineData),
+          })
+        } catch (error) {
+          console.error('採用分タイムラインの保存に失敗しました', error)
+        }
+      },
+      /**
+       * タイムライン同期を予約する。force なら即時、それ以外は30秒に1回へ間引く。
+       * ゲストは同期しない（ローカルのみ、コインなし）
+       */
+      kickTimelineSync (force = false) {
+        if (!this.myProfile || this.myProfile.guest || !this.myProfile.userId || !this.myProfile.userToken) {
+          return
+        }
+        if (this.timelineSyncing) {
+          this.timelineSyncQueued = true
+          this.timelineSyncForceQueued = this.timelineSyncForceQueued || force
+          return
+        }
+        const wait = force ? 0 : 30_000 - (Date.now() - this.lastTimelineSyncAt)
+        if (wait <= 0) {
+          this.syncTimelineNow()
+        } else if (!this.timelineSyncTimer) {
+          this.timelineSyncTimer = setTimeout(() => {
+            this.timelineSyncTimer = null
+            this.syncTimelineNow()
+          }, wait)
+        }
+      },
+      /** サーバーとタイムラインを同期し、採用分とコイン残高を反映する */
+      async syncTimelineNow () {
+        if (this.timelineSyncing
+          || !this.myProfile || this.myProfile.guest
+          || !this.myProfile.userId || !this.myProfile.userToken) {
+          return
+        }
+        this.timelineSyncing = true
+        this.lastTimelineSyncAt = Date.now()
+        try {
+          const result = await syncTimeline(
+            this.timelineData,
+            this.myProfile.userId,
+            this.myProfile.userToken,
+          )
+          this.coin = result.coin
+          if (result.loginBonus?.granted) {
+            Toast.show({ text: `ログインボーナス ${result.loginBonus.coins.toLocaleString()}コイン` })
+          }
+          for (const bonus of result.bonuses ?? []) {
+            Toast.show({ text: `${bonus.label} +${bonus.coins.toLocaleString()}コイン` })
+          }
+          this.adoptedDeviceByDay = result.adoptedDeviceByDay
+          this.notAdoptedDays = result.notAdoptedDays
+          this.adoptedTimelineData = mergeAdoptedEntries(this.adoptedTimelineData, result)
+          await this.saveAdoptedTimeline()
+        } catch (error) {
+          // ローカル記録はそのまま保持し、次の同期で再試行する
+          console.error('タイムライン同期に失敗しました（次回再試行します）', error)
+        } finally {
+          this.timelineSyncing = false
+          if (this.timelineSyncQueued) {
+            const force = this.timelineSyncForceQueued
+            this.timelineSyncQueued = false
+            this.timelineSyncForceQueued = false
+            this.kickTimelineSync(force)
+          }
         }
       },
       /**
@@ -954,6 +1175,7 @@ div(style="height: 100%; width: 100%")
           await this.saveTimeline()
           // 保存できてから、取り込んだ分だけネイティブ側のキューから消す
           await clearNativeTimelinePoints(points.at(-1)!.time)
+          this.kickTimelineSync(true)
         } catch (error) {
           console.error('ネイティブ側のタイムライン取り込みに失敗しました', error)
         } finally {
@@ -975,6 +1197,7 @@ div(style="height: 100%; width: 100%")
           const lat: number = position.coords.latitude
           const lng: number = position.coords.longitude
           this.lastGetLocation = [lat, lng]
+          this.lastGetLocationAt = Date.now()
           this.myLocation = [lat, lng]
           const lastGetMyLocationTime = new Date()
           localStorage.setItem('latlng', JSON.stringify(this.myLocation))
@@ -988,23 +1211,6 @@ div(style="height: 100%; width: 100%")
           // }
           this.lastUpdateMyLocationTime = now
 
-          /** バッテリー情報を取得 */
-          const info = await Device.getBatteryInfo()
-          let batteryLevel = null
-          let batteryCharging = null
-          if (info.batteryLevel) {
-            batteryLevel = info.batteryLevel * 100
-            batteryCharging = info.isCharging
-            this.myBatteryPersent = batteryLevel
-            if (this.myProfile) {
-              this.myProfile.battery = {
-                parsent: info.batteryLevel * 100,
-                chargingNow: batteryCharging,
-              }
-            }
-          }
-          this.chargeingNow = info.isCharging
-
           /**
            * タイムラインに記録する
            * 自分の記録なので、位置情報共有を止めている間も記録は続ける
@@ -1012,52 +1218,25 @@ div(style="height: 100%; width: 100%")
            */
           await this.recordTimelinePoint(lat, lng)
 
-          // 位置情報共有の判定を行う
-          if (!this.shouldShareLocation(lat, lng)) {
-            console.log('位置情報共有の条件を満たしていません')
-            return
-          }
-
-          if (this.myProfile && !this.myProfile.guest) {
-            /** 取得した情報をサーバーに送信 */
-            try {
-              const res = await CapacitorHttp.post({
-                url: 'https://api.nomadpulse.enoki.xyz/updateGeoLocation.php',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'id': this.myProfile.userId,
-                  'token': this.myProfile.userToken ?? '',
-                  'lat': String(lat),
-                  'lng': String(lng),
-                  'batteryLevel': String(batteryLevel),
-                  'batteryCharging': String(batteryCharging),
-                  'apiid': this.env.VUE_APP_API_ID,
-                  'apitoken': this.env.VUE_APP_API_TOKEN,
-                  'apipassword': this.env.VUE_APP_API_ACCESSKEY,
-                },
-              })
-              if (res.status >= 200 && res.status < 300) {
-                /** 送れたことをネイティブ側に伝える（届かなくなったらネイティブ側が代わりに送る） */
-                markLocationSentByWeb()
-              }
-            } catch (error) {
-              console.error(error)
-              const res = await this.sendAjaxWithAuth(
-                '/updateGeoLocation.php', {
-                  id: this.myProfile.userId,
-                  token: this.myProfile.userToken,
-                  lat,
-                  lng,
-                  batteryLevel,
-                  batteryCharging,
-                },
-              )
-              if (!res || !res.body) {
-                console.error('サーバー送信エラー', res)
-              } else {
-                markLocationSentByWeb()
-              }
+          if (!this.isSmartLocation()) {
+            // 従来モード：毎回新規取得した位置をそのまま送信する
+            if (this.myProfile && !this.myProfile.guest
+              && this.shouldShareLocation(lat, lng)) {
+              await this.sendMyLocationLegacy(lat, lng)
             }
+          } else if (this.pageVisible
+            && this.myProfile && !this.myProfile.guest
+            && this.shouldShareLocation(lat, lng)
+            && Date.now() - this.lastSyncAt >= 10_000
+            && (!this.lastSentMyLocation
+              || this.calcDistance(this.lastSentMyLocation, [lat, lng]) >= 25)) {
+            /**
+             * 変化駆動送信（P2）：前回送信位置から25m以上動いた時だけ、
+             * 友達位置の取得とまとめてサーバーへ送る（最短10秒間隔）。
+             * 動いていない間は30秒ごとの定期同期だけで済ませる。
+             * バッテリー情報の取得も同期時に集約する。
+             */
+            await this.updateLocation()
           }
         }
 
@@ -1221,19 +1400,137 @@ div(style="height: 100%; width: 100%")
         }
         this.searchFriendLoading = false
       },
-      /** 友達の位置情報を取得して更新 */
-      async updateLocation () {
-        const res = await this.sendAjaxWithAuth('/getMyFriendList.php', {
-          id: this.myProfile?.userId,
-          token: this.myProfile?.userToken,
-          withLocation: true,
-        })
-        if (res && res.body && res.body.friendList) {
+      /** スマートな位置情報取得（開発者オプション、既定）かどうか */
+      isSmartLocation () {
+        return this.settings.developerOptions.locationMode !== 'legacy'
+      },
+      /** 従来モードの位置送信（毎回新規取得した位置をそのまま送る） */
+      async sendMyLocationLegacy (lat: number, lng: number) {
+        const info = await Device.getBatteryInfo()
+        let batteryLevel: number | null = null
+        let batteryCharging: boolean | null | undefined = null
+        if (info.batteryLevel) {
+          batteryLevel = info.batteryLevel * 100
+          batteryCharging = info.isCharging
+          this.myBatteryPersent = batteryLevel
+          if (this.myProfile) {
+            this.myProfile.battery = {
+              parsent: batteryLevel,
+              chargingNow: batteryCharging ?? undefined,
+            }
+          }
+        }
+        this.chargeingNow = info.isCharging
+        const headers: Record<string, any> = {
+          id: this.myProfile.userId,
+          ['token']: this.myProfile.userToken,
+          lat,
+          lng,
+          batteryLevel,
+          batteryCharging,
+        }
+        const res: any = await this.sendAjaxWithAuth('/updateGeoLocation.php', headers)
+        if (res && res.body) {
+          this.lastSentMyLocation = [lat, lng]
+          markLocationSentByWeb()
+        }
+      },
+      /** 画面の表示・非表示が切り替わったら、表示復帰時に即座に同期する */
+      onVisibilityChange () {
+        this.pageVisible = document.visibilityState !== 'hidden'
+        if (this.pageVisible && this.isSmartLocation()) {
+          this.updateLocation()
+        }
+      },
+      /**
+       * サーバーと同期する（P5：送受信統合）
+       * 自分の位置送信と友達位置の取得を1リクエストにまとめ、承認待ち判定も同じ応答で行う。
+       * 共有条件を満たさない時や現在地が未取得の時は、位置を付けずに取得だけ行う。
+       */
+      async updateLocation (includeOwnLocation = true) {
+        // 前回の取得が終わっていない間は重ねて取得しない
+        // （通信が遅いときにリクエストが溜まって電池と通信量を無駄にしないため）
+        if (this.friendLocationUpdating) {
+          return
+        }
+        if (!this.myProfile?.userId || this.myProfile.guest) {
+          this.friendLocationInitialLoading = false
+          return
+        }
+        this.friendLocationUpdating = true
+        try {
+          /** 自分の位置も同じリクエストに載せる（共有条件を満たす時だけ） */
+          const headers: Record<string, any> = {
+            id: this.myProfile.userId,
+            token: this.myProfile.userToken,
+            withLocation: true,
+          }
+          let sentLocation: [number, number] | null = null
+          let batteryLevel: number | null = null
+          let batteryCharging: boolean | null | undefined = null
+          const lat = this.lastGetLocation?.[0]
+          const lng = this.lastGetLocation?.[1]
+          // 10分より古い位置は現在地として送らない（起動直後の前回位置など）
+          if (includeOwnLocation && lat && lng && Date.now() - this.lastGetLocationAt < 10 * 60_000
+            && this.shouldShareLocation(lat, lng)) {
+            /** バッテリー情報は同期時にだけ取得する */
+            const info = await Device.getBatteryInfo()
+            if (info.batteryLevel) {
+              batteryLevel = info.batteryLevel * 100
+              batteryCharging = info.isCharging
+              this.myBatteryPersent = batteryLevel
+              if (this.myProfile) {
+                this.myProfile.battery = {
+                  parsent: batteryLevel,
+                  chargingNow: batteryCharging ?? undefined,
+                }
+              }
+            }
+            this.chargeingNow = info.isCharging
+            headers.lat = lat
+            headers.lng = lng
+            headers.batteryLevel = batteryLevel
+            headers.batteryCharging = batteryCharging
+            sentLocation = [lat, lng]
+          }
+          const res: any = await this.sendAjaxWithAuth('/getMyFriendList.php', headers)
+          if (!res || !res.body || !Array.isArray(res.body.friendList)) {
+            throw new Error('友達の位置情報を取得できませんでした')
+          }
+          this.lastSyncAt = Date.now()
+          if (sentLocation) {
+            if (res.body.locationUpdated) {
+              this.lastSentMyLocation = sentLocation
+              /** 送れたことをネイティブ側に伝える（届かなくなったらネイティブ側が代わりに送る） */
+              markLocationSentByWeb()
+            } else {
+              /**
+               * サーバー側がまだ送受信統合に対応していない場合は、
+               * 従来の送信APIへフォールバックする（デプロイ順序に依存しないため）
+               */
+              const fallback: any = await this.sendAjaxWithAuth('/updateGeoLocation.php', {
+                id: this.myProfile.userId,
+                token: this.myProfile.userToken,
+                lat: sentLocation[0],
+                lng: sentLocation[1],
+                batteryLevel,
+                batteryCharging,
+              })
+              if (fallback && fallback.body) {
+                this.lastSentMyLocation = sentLocation
+                markLocationSentByWeb()
+              }
+            }
+          }
           const friendList = []
+          const acceptList = []
           // friend.friendProfileがdetailCardTargetに反映される
           for (const friend of res.body.friendList) {
+            friend.friendProfile.userId = friend.friendRealId
+            if (friend.status == 'request' && !friend.isRequestFromMe) {
+              acceptList.push(friend.friendProfile)
+            }
             if (friend.status == 'friend' && friend.location) {
-              friend.friendProfile.userId = friend.friendRealId
               friend.friendProfile.battery = {
                 parsent: friend.location.batteryLevel,
                 chargingNow: friend.location.batteryCharging ? true : false,
@@ -1246,8 +1543,10 @@ div(style="height: 100%; width: 100%")
               friendList.push(friend)
             }
           }
+          this.acceptList = acceptList
           this.friendList = friendList
           localStorage.setItem('locationList', JSON.stringify(friendList))
+          this.friendLocationLoadError = false
 
           /**
            * 詳細カードで友達を表示中なら、新しく取得したデータに差し替える
@@ -1260,6 +1559,14 @@ div(style="height: 100%; width: 100%")
               this.detailCardTarget = updated.friendProfile
             }
           }
+        } catch (error) {
+          console.error('友達の位置情報の取得に失敗しました', error)
+          this.friendLocationLoadError = true
+        } finally {
+          this.friendLocationUpdating = false
+          // 成功でも失敗でも、起動直後の「取得中」表示はここで終わらせる
+          // （失敗した場合は取得できなかった旨を表示し、次の定期取得で再試行する）
+          this.friendLocationInitialLoading = false
         }
       },
       /**
@@ -1425,6 +1732,54 @@ div(style="height: 100%; width: 100%")
     border-radius: 50%;
     box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
   }
+}
+
+.coin-balance-pill {
+  position: fixed;
+  left: 16px;
+  top: calc(env(safe-area-inset-top, 0px) + 16px + 4em + 8px);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 9999px;
+  background-color: rgb(var(--v-theme-surface));
+  color: rgb(var(--v-theme-on-surface));
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
+  font-weight: bold;
+  cursor: pointer;
+  z-index: 1000;
+}
+
+.timeline-adopted-note {
+  margin: 0;
+  padding: 0 16px 8px;
+  font-size: 0.8rem;
+  color: rgb(var(--v-theme-on-surface));
+  opacity: 0.7;
+}
+
+.friend-location-status {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 16px);
+  left: 50%;
+  transform: translateX(-50%);
+  // 左右のボタン（各4em）と重ならない幅に収める
+  max-width: calc(100vw - 11em);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 9999px;
+  background-color: rgb(var(--v-theme-surface));
+  color: rgb(var(--v-theme-on-surface));
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
+  font-size: 0.85rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  z-index: 1000;
 }
 
 .name-space {

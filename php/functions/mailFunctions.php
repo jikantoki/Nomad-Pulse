@@ -51,6 +51,7 @@ function sendMail($to, $title, $message)
     //送信
     $mail->send();
   } catch (Exception $e) {
-    echo $e;
+    // 詳細はログにだけ出し、応答のJSONを壊さない
+    error_log('sendMail failed: ' . $e->getMessage());
   }
 }

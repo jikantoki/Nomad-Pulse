@@ -202,6 +202,7 @@ v-dialog(
          * 友達削除ダイアログフラグ
          * */
         deleteDialog: false as boolean,
+        backButtonHandle: null as any,
         /**
          * ダイアログのターゲット（userInfoObject）
          */
@@ -229,47 +230,42 @@ v-dialog(
       const friendList = localStorage.getItem('friendList')
       const acceptList = localStorage.getItem('acceptList')
       const requestList = localStorage.getItem('requestList')
-      if (friendList) {
-        this.friendList = JSON.parse(friendList)
-      }
-      if (acceptList) {
-        this.acceptList = JSON.parse(acceptList)
-      }
-      if (requestList) {
-        this.requestList = JSON.parse(requestList)
+      try {
+        if (friendList) {
+          this.friendList = JSON.parse(friendList)
+        }
+        if (acceptList) {
+          this.acceptList = JSON.parse(acceptList)
+        }
+        if (requestList) {
+          this.requestList = JSON.parse(requestList)
+        }
+      } catch {
+        // 壊れたキャッシュは無視してサーバーから取り直す
       }
 
       // 友達リストの取得（申請・承認リストも同時に取得）
-      const res = await this.sendAjaxWithAuth('/getMyFriendList.php', {
-        id: this.myProfile.userId,
-        token: this.myProfile.userToken,
-      })
-      if (res && res.body) {
-        const allFriendList = res.body.friendList
-        this.friendList = []
-        this.acceptList = []
-        this.requestList = []
-        if (allFriendList) {
-          for (const friend of allFriendList) {
-            friend.friendProfile.userId = friend.friendRealId
-            if (friend.status == 'request') {
-              if (friend.fromUserId == res.body.mySecretId) {
-                this.requestList.push(friend.friendProfile)
-              } else {
-                this.acceptList.push(friend.friendProfile)
-              }
-            } else if (friend.status == 'friend') {
-              this.friendList.push(friend.friendProfile)
-            }
-          }
+      try {
+        const res = await this.sendAjaxWithAuth('/getMyFriendList.php', {
+          id: this.myProfile.userId,
+          ['token']: this.myProfile.userToken,
+        })
+        if (res && res.body && res.body.friendList) {
+          const classified = this.classifyFriendList(res.body.friendList)
+          this.friendList = classified.friendList
+          this.acceptList = classified.acceptList
+          this.requestList = classified.requestList
           localStorage.setItem('friendList', JSON.stringify(this.friendList))
           localStorage.setItem('acceptList', JSON.stringify(this.acceptList))
           localStorage.setItem('requestList', JSON.stringify(this.requestList))
         }
+      } catch (error) {
+        console.error('friend list load failed', error)
+      } finally {
+        this.loading = false
       }
-      this.loading = false
 
-      App.addListener('backButton', () => {
+      this.backButtonHandle = App.addListener('backButton', () => {
         if (this.detailCardDialog) {
           this.detailCardDialog = false
         } else if (this.deleteDialog) {
@@ -280,7 +276,7 @@ v-dialog(
       })
     },
     unmounted () {
-      App.removeAllListeners()
+      this.backButtonHandle?.then((handle: any) => handle.remove())
     },
     methods: {
       /**
@@ -306,6 +302,7 @@ v-dialog(
           }
           cnt++
         }
+        cnt = 0
         for (const friend of this.requestList) {
           if (friend.userId == userId) {
             friendProfile = this.requestList[cnt]

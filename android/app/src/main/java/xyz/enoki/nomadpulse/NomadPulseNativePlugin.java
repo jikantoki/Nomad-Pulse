@@ -119,6 +119,7 @@ public class NomadPulseNativePlugin extends Plugin {
             e.putString("apiPassword", call.getString("apiPassword", ""));
             e.putString("apiUrl", call.getString("apiUrl", NomadPulseConfig.DEFAULT_API_URL));
 
+            e.putBoolean("smartLocation", call.getBoolean("smartLocation", true));
             e.putBoolean("pause", call.getBoolean("pause", false));
             e.putBoolean("shareTimeEnabled", call.getBoolean("shareTimeEnabled", false));
             e.putInt("shareTimeStartHour", call.getInt("shareTimeStartHour", 0));
@@ -134,6 +135,8 @@ public class NomadPulseNativePlugin extends Plugin {
             // アプリ表示中なので、権限があればここでサービスを起動できる
             // （初回起動で権限を許可した直後でも、アプリの再起動なしで送信できるようにする）
             boolean started = LocationForegroundService.start(getContext(), false);
+            // スマート／従来の切替を、動いているサービスへ即座に反映する
+            LocationForegroundService.onConfigChanged();
 
             JSObject ret = new JSObject();
             ret.put("serviceStarted", started);

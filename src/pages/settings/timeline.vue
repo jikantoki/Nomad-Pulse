@@ -29,7 +29,7 @@ v-card(
           v-icon mdi-delete-outline
         .text
           p.title タイムラインデータの削除
-          p.description 保存されているタイムラインデータをすべて削除します
+          p.description 端末とサーバーの両方から削除します（獲得済みコインは残ります）
 TimelineExportDialog(v-model="timelineExportDialog")
 v-dialog(
   v-model="timelineDeleteDialog"
@@ -37,7 +37,7 @@ v-dialog(
   )
   v-card
     v-card-title タイムラインデータの削除
-    v-card-text 本当に保存されているタイムラインデータをすべて削除しますか？ この操作は元に戻せません。
+    v-card-text 本当にタイムラインデータを端末とサーバーの両方からすべて削除しますか？ この操作は元に戻せません。獲得済みのコインは残ります。
     v-card-actions
       v-spacer
       v-btn(
@@ -55,7 +55,7 @@ v-dialog(
   )
   v-card
     v-card-title タイムラインデータの削除完了
-    v-card-text タイムラインデータの削除が完了しました。
+    v-card-text {{ timelineDeleteMessage }}
     v-card-actions
       v-spacer
       v-btn(
@@ -68,6 +68,7 @@ v-dialog(
   import { Directory, Filesystem } from '@capacitor/filesystem'
   import TimelineExportDialog from '@/components/TimelineExportDialog.vue'
   import { clearNativeTimelinePoints } from '@/js/nativeService'
+  import { deleteTimelineOnServer } from '@/js/timelineSync'
   import { useMyProfileStore } from '@/stores/myProfile'
   import { useSettingsStore } from '@/stores/settings'
 
@@ -81,6 +82,7 @@ v-dialog(
         timelineExportDialog: false,
         timelineDeleteDialog: false,
         timelineDeletedDialog: false,
+        timelineDeleteMessage: 'タイムラインデータの削除が完了しました。',
       }
     },
     async mounted () {},
@@ -88,12 +90,30 @@ v-dialog(
       /** タイムラインデータの削除 */
       async deleteTimelineData () {
         this.timelineDeleteDialog = false
+        // サーバー側（DBが正）も消す。獲得済みコインと付与済み距離は残る。
+        // 失敗した場合は、その旨を表示し、次回同期でサーバー分が戻ってくる
+        let serverDeleted = true
+        if (this.myProfile && !this.myProfile.guest && this.myProfile.userId && this.myProfile.userToken) {
+          try {
+            await deleteTimelineOnServer(this.myProfile.userId, this.myProfile.userToken)
+          } catch (error) {
+            console.error('サーバー側のタイムライン削除に失敗しました', error)
+            serverDeleted = false
+          }
+        }
         await Filesystem.deleteFile({
           path: 'timeline.json',
           directory: Directory.Data,
         }).catch(() => {})
+        await Filesystem.deleteFile({
+          path: 'adopted-timeline.json',
+          directory: Directory.Data,
+        }).catch(() => {})
         // ネイティブ側に溜まった分も消さないと、次回取り込みで復活してしまう
         await clearNativeTimelinePoints(Date.now())
+        this.timelineDeleteMessage = serverDeleted
+          ? 'タイムラインデータの削除が完了しました。獲得済みのコインは残っています。'
+          : '端末側の削除は完了しましたが、サーバー側の削除に失敗しました。通信できる状態で再度お試しください。'
         this.timelineDeletedDialog = true
       },
     },

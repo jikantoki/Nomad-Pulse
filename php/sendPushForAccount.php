@@ -31,7 +31,8 @@ if ($fromIcon && $fromIcon !== '') {
 $forId = $_SERVER['HTTP_FOR'];
 /** 送信先のシークレットID */
 $forSecretId = idToSecretId($forId);
-if (!$forSecretId) {
+$fromSecretId = idToSecretId($fromId);
+if (!$forSecretId || !$fromSecretId) {
   echo json_encode([
     'status' => 'ng',
     'reason' => 'unknown user',
@@ -57,6 +58,34 @@ if (isset($_POST['image'])) {
 if (isset($_POST['options'])) {
   $options = $_POST['options'];
 } else {
+  $options = [];
+}
+
+// 友達成立済みの相手にだけ送れる（自分宛ては可）
+if ($fromSecretId !== $forSecretId) {
+  $friend = SQL(
+    "select status from follow_list
+     where status = 'friend'
+       and ((fromUserId = ? and toUserId = ?) or (fromUserId = ? and toUserId = ?))
+     limit 1",
+    [$fromSecretId, $forSecretId, $forSecretId, $fromSecretId]
+  );
+  if (!$friend) {
+    echo json_encode([
+      'status' => 'ng',
+      'reason' => 'not friends',
+      'errCode' => 11
+    ]);
+    exit;
+  }
+}
+enforceRateLimit('sendPush:user:' . $fromId, 60, 60 * 60);
+$title = mb_substr((string) $title, 0, 100);
+$message = mb_substr((string) $message, 0, 500);
+if ($image !== '' && (!str_starts_with($image, 'https://') || strlen($image) > 2048)) {
+  $image = '';
+}
+if (!is_array($options)) {
   $options = [];
 }
 

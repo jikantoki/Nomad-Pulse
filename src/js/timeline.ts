@@ -28,6 +28,8 @@ export const GAP_MS = 30 * 60_000
 export type PathPoint = [number, number, number]
 
 export interface TimelineStay {
+  /** 決定的ID（`<端末ID短縮>-stay-<start>`）。サーバー同期・コイン付与のキー */
+  id: string
   type: 'stay'
   /** 滞在地点の中心 */
   lat: number
@@ -42,6 +44,8 @@ export interface TimelineStay {
 }
 
 export interface TimelineMove {
+  /** 決定的ID（`<端末ID短縮>-move-<start>`）。サーバー同期・コイン付与のキー */
+  id: string
   type: 'move'
   /** 最後の地点 */
   lat: number
@@ -52,6 +56,42 @@ export interface TimelineMove {
 }
 
 export type TimelineEntry = TimelineStay | TimelineMove
+
+/**
+ * エントリーIDは端末ID短縮＋種別＋開始時刻から決定的に作る。
+ * 複数端末で同じ時刻に記録しても衝突せず、既存ローカル分も
+ * その端末のIDでそのまま移行できる。
+ * 端末IDは timelineSync.ts が起動時に setTimelineDeviceId() で渡す。
+ */
+let currentDeviceShort = 'local'
+
+export function setTimelineDeviceId (deviceShort: string) {
+  if (/^[a-z0-9]{4,16}$/.test(deviceShort)) {
+    currentDeviceShort = deviceShort
+  }
+}
+
+export function getTimelineDeviceId (): string {
+  return currentDeviceShort
+}
+
+export function timelineEntryId (type: 'stay' | 'move', start: number, deviceShort = currentDeviceShort): string {
+  return `${deviceShort}-${type}-${Math.trunc(start)}`
+}
+
+/** エントリーIDから端末ID短縮を取り出す（形式が合わなければ null） */
+export function entryDeviceShort (id: string): string | null {
+  const m = /^([a-z0-9]{4,16})-(stay|move)-[0-9]{1,16}$/.exec(id)
+  return m ? m[1]! : null
+}
+
+/** 開始時刻の日本時間（Asia/Tokyo）の日付キー `YYYY-MM-DD`。端末採用判定の日単位 */
+export function timelineDayKey (startMs: number): string {
+  const d = new Date(startMs + 9 * 60 * 60 * 1000)
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const dd = String(d.getUTCDate()).padStart(2, '0')
+  return `${d.getUTCFullYear()}-${mm}-${dd}`
+}
 
 /** 2点間の距離（メートル、Haversine） */
 export function distanceM (lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -86,7 +126,7 @@ function toTime (value: unknown): number {
 }
 
 function newStay (lat: number, lng: number, start: number, end: number): TimelineStay {
-  return { type: 'stay', lat, lng, start, end, samples: 1, address: null }
+  return { id: timelineEntryId('stay', start), type: 'stay', lat, lng, start, end, samples: 1, address: null }
 }
 
 /** 滞在の中心を、新しい位置で少しずつ平均する（最大100サンプル分の重み） */
@@ -105,6 +145,7 @@ function mergeStay (a: TimelineStay, b: TimelineStay) {
   a.lng = (a.lng * wa + b.lng * wb) / (wa + wb)
   a.samples = a.samples + b.samples
   a.start = Math.min(a.start, b.start)
+  a.id = timelineEntryId('stay', a.start, entryDeviceShort(a.id) ?? currentDeviceShort)
   a.end = Math.max(a.end, b.end)
   a.address = a.address ?? b.address ?? null
 }
@@ -130,15 +171,21 @@ export function normalizeTimeline (raw: unknown): TimelineEntry[] {
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || Number.isNaN(start) || Number.isNaN(end)) {
       continue
     }
+    // サーバーから来た他端末分はIDをそのまま保持し、旧形式・IDなしは自端末IDで付与する
+    const existingShort = typeof e.id === 'string' ? entryDeviceShort(e.id) : null
+    const deviceShort = existingShort && e.id === timelineEntryId(e.type === 'move' ? 'move' : 'stay', start, existingShort)
+      ? existingShort
+      : currentDeviceShort
     if (e.type === 'move' && Array.isArray(e.path)) {
       const path = (e.path as unknown[])
         .filter((p): p is PathPoint => Array.isArray(p) && p.length >= 3 && p.every(v => Number.isFinite(v)))
       if (path.length > 0) {
-        entries.push({ type: 'move', lat, lng, start, end, path })
+        entries.push({ id: timelineEntryId('move', start, deviceShort), type: 'move', lat, lng, start, end, path })
       }
       continue
     }
     entries.push({
+      id: timelineEntryId('stay', start, deviceShort),
       type: 'stay',
       lat,
       lng,
@@ -150,12 +197,30 @@ export function normalizeTimeline (raw: unknown): TimelineEntry[] {
   }
   entries.sort((a, b) => a.start - b.start)
 
+  // 同じID（種別＋開始時刻）が重なったら、情報量の多い方（終了が遅い／経路が長い）を残す
+  const byId = new Map<string, TimelineEntry>()
+  for (const entry of entries) {
+    const existing = byId.get(entry.id)
+    if (!existing) {
+      byId.set(entry.id, entry)
+      continue
+    }
+    const score = (e: TimelineEntry) => e.end + (e.type === 'move' ? e.path.length : 0)
+    if (score(entry) > score(existing)) {
+      byId.set(entry.id, entry)
+    }
+  }
+  // 古いWebViewでも動くよう toSorted は使わない
+  // eslint-disable-next-line unicorn/no-array-sort
+  const deduped = [...byId.values()].sort((a, b) => a.start - b.start)
+
   // 近くで連続している滞在をまとめる
   const result: TimelineEntry[] = []
-  for (const entry of entries) {
+  for (const entry of deduped) {
     const prev = result.at(-1)
     if (
       prev && prev.type === 'stay' && entry.type === 'stay'
+      && entryDeviceShort(prev.id) === entryDeviceShort(entry.id)
       && distanceM(prev.lat, prev.lng, entry.lat, entry.lng) < STAY_RADIUS_M
     ) {
       mergeStay(prev, entry)
@@ -229,6 +294,7 @@ function addPointToStay (entries: TimelineEntry[], stay: TimelineStay, lat: numb
     moveStart = stay.start
   }
   entries.push({
+    id: timelineEntryId('move', moveStart),
     type: 'move',
     lat,
     lng,
@@ -285,6 +351,7 @@ function addPointToMove (entries: TimelineEntry[], move: TimelineMove, lat: numb
   if (stayStart - move.start < MIN_MOVE_DURATION_MS) {
     entries.pop()
     stay.start = move.start
+    stay.id = timelineEntryId('stay', stay.start, entryDeviceShort(move.id) ?? currentDeviceShort)
   }
   entries.push(stay)
   return true

@@ -4,9 +4,7 @@ require_once './settings.php'; //ルートディレクトリ読み込み
 require_once DIR_ROOT . '/php/myAutoLoad.php'; //自動読み込み
 require_once DIR_ROOT . '/php/functions/authAPIforUse.php'; //APIが有効かどうか自動判定
 
-if (
-  !isset($_SERVER['HTTP_TARGETID'])
-) {
+if (!isset($_SERVER['HTTP_TARGETID'])) {
   echo json_encode([
     'status' => 'invalid',
     'reason' => 'invalid authentication information',
@@ -15,68 +13,41 @@ if (
   exit;
 }
 
-$mySecretId = null;
-$getFriendStatus = false;
-if (isset($_SERVER['HTTP_ID']) && isset($_SERVER['HTTP_TOKEN'])) {
-  $id = $_SERVER['HTTP_ID'];
-  $token = $_SERVER['HTTP_TOKEN'];
-  $mySecretId = idToSecretId($id);
-  if ($mySecretId) {
-    $isAuthed = authAccount($mySecretId, $token);
-    if ($isAuthed) {
-      $getFriendStatus = true;
-    }
-  }
-}
-
 $targetId = $_SERVER['HTTP_TARGETID'];
 $res = getProfile($targetId);
-$myProfile = null;
-if ($res) {
-  $friendStatus = null;
-  if ($mySecretId) {
-    $friendStatus1 = SQLfindSome('follow_list', [
-      [
-        'key' => 'fromUserId',
-        'value' => $res['secretId'],
-        'func' => '='
-      ],
-      [
-        'key' => 'toUserId',
-        'value' => $mySecretId,
-        'func' => '='
-      ]
-    ]);
-    $friendStatus2 = SQLfindSome('follow_list', [
-      [
-        'key' => 'toUserId',
-        'value' => $res['secretId'],
-        'func' => '='
-      ],
-      [
-        'key' => 'fromUserId',
-        'value' => $mySecretId,
-        'func' => '='
-      ]
-    ]);
-    if ($friendStatus1) {
-      $friendStatus = $friendStatus1['status'];
-    } else if ($friendStatus2) {
-      $friendStatus = $friendStatus2['status'];
-    }
-  }
-  echo json_encode([
-    'status' => 'ok',
-    'reason' => 'Thank you!',
-    'res' => $res,
-    'id' => $targetId,
-    'friendStatus' => $friendStatus
-  ]);
-} else {
+if (!$res) {
   echo json_encode([
     'status' => 'ng',
     'reason' => 'Unknown user',
     'id' => $targetId,
     'errCode' => 20
   ]);
+  exit;
 }
+
+// 友達状態は、ログイン認証が通った場合だけ返す
+$friendStatus = null;
+if (isset($_SERVER['HTTP_ID']) && isset($_SERVER['HTTP_TOKEN'])) {
+  $mySecretId = idToSecretId($_SERVER['HTTP_ID']);
+  $targetSecretId = idToSecretId($targetId);
+  if ($mySecretId && $targetSecretId && authAccount($mySecretId, $_SERVER['HTTP_TOKEN'])) {
+    $row = SQL(
+      'select status from follow_list
+       where (fromUserId = ? and toUserId = ?) or (fromUserId = ? and toUserId = ?)
+       limit 1',
+      [$targetSecretId, $mySecretId, $mySecretId, $targetSecretId]
+    );
+    if ($row) {
+      $friendStatus = $row['status'];
+    }
+  }
+}
+
+echo json_encode([
+  'status' => 'ok',
+  'reason' => 'Thank you!',
+  // 内部ID（secretId）は含めない
+  'res' => $res,
+  'id' => $targetId,
+  'friendStatus' => $friendStatus
+]);

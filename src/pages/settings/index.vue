@@ -135,10 +135,12 @@ v-dialog(
   import { AndroidSettings, IOSSettings, NativeSettings } from 'capacitor-native-settings'
   import { openBatteryOptimizationSettings } from '@/js/nativeService'
   import { useMyProfileStore } from '@/stores/myProfile'
+  import mixins from '@/mixins/mixins'
   import { useSettingsStore } from '@/stores/settings'
 
   export default {
     name: 'SettingsPage',
+    mixins: [mixins],
     data () {
       return {
         logoutDialog: false,
@@ -151,8 +153,19 @@ v-dialog(
       logoutRequest () {
         this.logoutDialog = true
       },
-      logout () {
+      async logout () {
         this.logoutDialog = false
+        // サーバー側のアクセストークンも失効させる（失敗してもローカルは消す）
+        try {
+          if (this.myProfile.userId && this.myProfile.userToken) {
+            await this.sendAjaxWithAuth('/logoutAccount.php', {
+              id: this.myProfile.userId,
+              ['token']: this.myProfile.userToken,
+            })
+          }
+        } catch (error) {
+          console.error('logout request failed', error)
+        }
         this.myProfile.reset()
         this.$router.push('/login')
       },
