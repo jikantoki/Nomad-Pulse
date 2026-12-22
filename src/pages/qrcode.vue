@@ -1,6 +1,6 @@
 <template lang="pug">
 v-card(
-  style="width: 100%; height: 100%;"
+  style="width: 100%; height: 100%; display: flex; flex-direction: column;"
   )
   v-card-actions
     p.ml-2(style="font-size: 1.3em") QRで友達を探す
@@ -10,7 +10,7 @@ v-card(
       @click="$router.back()"
       icon="mdi-close"
       )
-  v-card-text(style="height: inherit; overflow-y: auto;")
+  v-card-text(style="flex: 1; min-height: 0; overflow-y: auto;")
     p.text-h6.my-4(style="text-align: center;")
       span QRコードスキャン中…
       br

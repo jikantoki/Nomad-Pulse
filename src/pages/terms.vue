@@ -1,6 +1,6 @@
 <template lang="pug">
 v-card(
-  style="width: 100%; height: 100%;"
+  style="width: 100%; height: 100%; display: flex; flex-direction: column;"
   )
   v-card-actions
     p.ml-2(style="font-size: 1.3em") 利用規約
@@ -10,7 +10,7 @@ v-card(
       @click="$router.back()"
       icon="mdi-close"
       )
-  v-card-text(style="height: inherit; overflow-y: auto;")
+  v-card-text(style="flex: 1; min-height: 0; overflow-y: auto;")
     h1.my-4 利用規約
     h2.my-2 1. ざっくり、こういうのはやめてね！
     ul.ml-8
