@@ -96,7 +96,9 @@ function buildConfig () {
     apiId: env.VUE_APP_API_ID ?? '',
     apiToken: env.VUE_APP_API_TOKEN ?? '',
     apiPassword: env.VUE_APP_API_ACCESSKEY ?? '',
-    apiUrl: 'https://api.nomadpulse.enoki.xyz/updateGeoLocation.php',
+    // APIホストは .env の VUE_APP_API_HOST に一本化する（旧 api.nomadpulse.enoki.xyz は
+    // Cloudflare移行で2階層サブドメインの証明書が効かず使えないため api-nomadpulse へ移行）
+    apiUrl: `${(env.VUE_APP_API_HOST ?? 'https://api-nomadpulse.enoki.xyz').replace(/\/$/, '')}/updateGeoLocation.php`,
     smartLocation: settings.developerOptions.locationMode !== 'legacy',
     pause: !!location.pause,
     shareTimeEnabled: !!location.shareTime.enabled,

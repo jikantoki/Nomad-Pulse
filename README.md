@@ -114,7 +114,7 @@ yarn install
 VUE_APP_API_ID=default
 VUE_APP_API_TOKEN=PHPサーバーで発行するアクセストークン
 VUE_APP_API_ACCESSKEY=PHPサーバーで発行するアクセスキー
-VUE_APP_API_HOST=APIサーバーのURL（例: https://api.example.com）
+VUE_APP_API_HOST=APIサーバーのURL（本番: https://api-nomadpulse.enoki.xyz。旧 https://api.nomadpulse.enoki.xyz は2026-12-22のCloudflare移行で2階層サブドメインの証明書が効かなくなり使用不可）
 
 VUE_APP_WEBPUSH_PUBLICKEY=WebPush用パブリックキー
 VUE_APP_WEBPUSH_PRIVATEKEY=WebPush用プライベートキー

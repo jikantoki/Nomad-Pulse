@@ -15,7 +15,11 @@ public final class NomadPulseConfig {
     private static final String PREFS_NAME = "nomad_pulse_native_service";
 
     /** 位置情報を送信するAPIのURL（Vue側の CapacitorHttp.post と同じ） */
-    public static final String DEFAULT_API_URL = "https://api.nomadpulse.enoki.xyz/updateGeoLocation.php";
+    public static final String DEFAULT_API_URL = "https://api-nomadpulse.enoki.xyz/updateGeoLocation.php";
+
+    /** Cloudflare移行で使えなくなった旧APIホスト（保存済み設定の移行用） */
+    private static final String LEGACY_API_HOST = "https://api.nomadpulse.enoki.xyz";
+    private static final String CURRENT_API_HOST = "https://api-nomadpulse.enoki.xyz";
 
     public final boolean guest;
     public final String userId;
@@ -48,7 +52,12 @@ public final class NomadPulseConfig {
         apiId = p.getString("apiId", "");
         apiToken = p.getString("apiToken", "");
         apiPassword = p.getString("apiPassword", "");
-        apiUrl = p.getString("apiUrl", DEFAULT_API_URL);
+        String storedApiUrl = p.getString("apiUrl", DEFAULT_API_URL);
+        // 旧ホストで保存されたままの端末でも、Vue側の再同期を待たずに新ホストへ送る
+        if (storedApiUrl != null && storedApiUrl.startsWith(LEGACY_API_HOST)) {
+            storedApiUrl = CURRENT_API_HOST + storedApiUrl.substring(LEGACY_API_HOST.length());
+        }
+        apiUrl = storedApiUrl;
 
         smartLocation = p.getBoolean("smartLocation", true);
         pause = p.getBoolean("pause", false);
