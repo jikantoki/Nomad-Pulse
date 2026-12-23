@@ -165,12 +165,23 @@ v-dialog(
           }
 
           /** iconとcoverImgはURLを格納する（返ってこなかった項目は今の値を残す） */
-          this.myProfile = {
-            ...this.myProfile,
-            icon: iconUrl ?? this.myProfile.icon,
-            coverImg: coverImgUrl ?? this.myProfile.coverImg,
-          }
-          const textProfile = JSON.stringify(this.myProfile)
+          this.myProfile.icon = iconUrl ?? this.myProfile.icon
+          this.myProfile.coverImg = coverImgUrl ?? this.myProfile.coverImg
+          /** ストア全体は循環参照を含むため、state項目だけを組み立てて保存する */
+          const textProfile = JSON.stringify({
+            coverImg: this.myProfile.coverImg,
+            createdAt: this.myProfile.createdAt,
+            icon: this.myProfile.icon,
+            message: this.myProfile.message,
+            name: this.myProfile.name,
+            status: this.myProfile.status,
+            userId: this.myProfile.userId,
+            userToken: this.myProfile.userToken,
+            lastGetLocationTime: this.myProfile.lastGetLocationTime,
+            location: this.myProfile.location,
+            battery: this.myProfile.battery,
+            guest: this.myProfile.guest,
+          })
           localStorage.setItem('profile', textProfile)
         } catch (error) {
           if (this.settings.developerOptions.enabled) {

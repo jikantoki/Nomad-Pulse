@@ -730,13 +730,16 @@ div(style="height: 100%; width: 100%")
           const token = this.myProfile.userToken
           const profile: any = await this.getProfile(this.myProfile.userId ?? '')
           if (profile) {
-            profile.userToken = token
-            profile.battery = this.myProfile.battery
-            profile.guest = false
-            this.myProfile = {
-              ...this.myProfile,
-              ...profile,
-            }
+            /** ストアは置き換えず、取得した項目だけを直接代入する（反応性とpersistを保つ） */
+            this.myProfile.userId = profile.userId ?? this.myProfile.userId
+            this.myProfile.createdAt = profile.createdAt
+            this.myProfile.status = profile.status
+            this.myProfile.icon = profile.icon
+            this.myProfile.coverImg = profile.coverImg
+            this.myProfile.name = profile.name
+            this.myProfile.message = profile.message
+            this.myProfile.userToken = token
+            this.myProfile.guest = false
           }
         }, 100)
       } else {
